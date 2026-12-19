@@ -159,8 +159,9 @@ Check lockfile digests and Ed25519 signatures of every pinned source."
 skillbuild ci [root] [--skill <name>] [--params key=value] [--bundle] [--out <dir>] [--ctx <file>]
 
 Run the full pipeline: frozen lockfile resolution, verify, then build --check
-for committed artifacts. Never writes; upstream movement is only reported by
-`skillbuild lock --check`."
+for committed artifacts. Fails when an artifact is missing (run
+`skillbuild build` first) or stale. Never writes; upstream movement is only
+reported by `skillbuild lock --check`."
         }
         "wrap" => {
             "\
@@ -680,7 +681,13 @@ fn cmd_ci(args: &[String]) -> Result<()> {
         }
         let artifact_path = out_root.join(&name).join("SKILL.md");
         if !artifact_path.is_file() {
-            continue;
+            return Err(SkillError::new(
+                "E_BUILD_DRIFT",
+                format!(
+                    "{}: artifact missing; run skillbuild build",
+                    display_path(&artifact_path)
+                ),
+            ));
         }
         let compiled = compile_skill(
             &dir,

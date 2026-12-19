@@ -577,7 +577,8 @@ incompatible (`W_PARAM_MISMATCH`). `--strict` turns warnings into a non-zero
 exit, so lint can gate CI.
 
 `skillbuild ci` chains the whole pipeline: frozen lockfile resolution, digest and
-signature verification, and `build --check` for committed artifacts.
+signature verification, and `build --check` for committed artifacts. A missing
+artifact fails (`E_BUILD_DRIFT`) - build first when artifacts are not committed.
 
 A minimal GitHub Actions pipeline (the repo's own `.github/workflows/ci.yml`
 runs `cargo fmt --check` and the Rust test suite on Linux, Windows, and macOS):
@@ -592,9 +593,10 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test
-      # --params is workspace-wide, so parameterized roots are checked one at a time.
+      # Artifacts are gitignored in this repo, so build before ci checks them.
+      # --params is workspace-wide: repeat the pair per parameterized root.
+      - run: cargo run -q -- build examples --skill api-security-audit --params framework=fastapi
       - run: cargo run -q -- ci examples --skill api-security-audit --params framework=fastapi
-      - run: cargo run -q -- ci examples --skill owasp-api
 ```
 
 Beyond the gate: `provenance.json` next to each artifact is the supply-chain
@@ -754,7 +756,7 @@ Follow these steps for each failing test:
 | `E_TEMPLATE_NONSCALAR_INTERP` | `{{ params.array }}` | use `join(...)` |
 | `E_TEMPLATE_NULL_INTERP` | `{{ params.missing }}` | use `default(...)` |
 | `E_TOKEN_BUDGET` | compiled output over 32k tokens | split into lazy imports |
-| `E_BUILD_DRIFT` | committed artifact stale | re-run `skillbuild build` |
+| `E_BUILD_DRIFT` | artifact missing or stale | re-run `skillbuild build` |
 | `E_FILENAME_COLLISION` | two files differ only by case | rename |
 
 ## 18. FAQ

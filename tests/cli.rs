@@ -144,3 +144,27 @@ fn lint_strict_fails_on_warnings() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn ci_fails_when_an_artifact_is_missing() {
+    let dir = temp_dir("ci");
+    let target = dir.join("demo");
+    let path = target.to_str().unwrap();
+    assert!(run_cli(&["init", path]).status.success());
+    assert!(run_cli(&["lock", path]).status.success());
+
+    // No artifact yet: ci must fail instead of silently checking nothing.
+    let out = run_cli(&["ci", path]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("E_BUILD_DRIFT"));
+
+    assert!(run_cli(&["build", path]).status.success());
+    let out = run_cli(&["ci", path]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
