@@ -11,7 +11,7 @@ use base64::Engine;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::compiler::{compile_skill, relative_identity, CompileOptions};
+use crate::compiler::{compile_skill, relative_identity, CompileOptions, Compiled};
 use crate::digest::dir_digest;
 use crate::error::{Result, SkillError};
 use crate::lockfile;
@@ -28,6 +28,47 @@ const MAX_SKILL_BYTES: u64 = 16 * 1024 * 1024;
 #[derive(Default)]
 pub struct Session {
     ctx: Option<Value>,
+    /// Lazy children named by compiled output, keyed by skill name.
+    /// `None` marks a name that different parents resolved to different
+    /// sources, which is an error rather than a silent pick.
+    lazy: BTreeMap<String, Option<LazyTarget>>,
+}
+
+/// A lazy child seen in compiled output: where it lives and what the hint said.
+#[derive(Clone)]
+struct LazyTarget {
+    dir: PathBuf,
+    version: Option<String>,
+    source: String,
+}
+
+/// Record the lazy references of a compiled skill. A name resolved to the same
+/// directory by several parents stays loadable; differing directories mark it
+/// ambiguous.
+fn register_lazy(session: &mut Session, compiled: &Compiled) {
+    for reference in &compiled.lazy {
+        let target = LazyTarget {
+            dir: reference.dir.clone(),
+            version: reference.version.clone(),
+            source: reference.source.clone(),
+        };
+        let next = match session.lazy.get(&reference.name) {
+            None => Some(target),
+            Some(None) => None,
+            Some(Some(existing)) => {
+                if existing.dir != target.dir {
+                    None
+                } else {
+                    Some(LazyTarget {
+                        dir: existing.dir.clone(),
+                        version: existing.version.clone().or(target.version),
+                        source: existing.source.clone(),
+                    })
+                }
+            }
+        };
+        session.lazy.insert(reference.name.clone(), next);
+    }
 }
 
 pub fn serve(root: &Path) -> Result<()> {
@@ -193,7 +234,7 @@ fn tool_definitions() -> Value {
     ])
 }
 
-fn call_tool(root: &Path, params: &Value, session: &Session) -> Result<Value> {
+fn call_tool(root: &Path, params: &Value, session: &mut Session) -> Result<Value> {
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
     let args = params
         .get("arguments")
@@ -210,7 +251,7 @@ fn call_tool(root: &Path, params: &Value, session: &Session) -> Result<Value> {
                 "content": [{ "type": "text", "text": serde_json::to_string_pretty(&results)? }]
             }))
         }
-        "load_skill" => load_skill_tool(root, &args, &host_ctx),
+        "load_skill" => load_skill_tool(root, &args, &host_ctx, session),
         other => Err(SkillError::new(
             "E_TOOL_UNKNOWN",
             format!("unknown tool {other:?}"),
@@ -328,28 +369,85 @@ fn search_skills(root: &Path, args: &Value) -> Result<Value> {
     Ok(Value::Array(results))
 }
 
-fn load_skill_tool(root: &Path, args: &Value, host_ctx: &Value) -> Result<Value> {
+/// Resolve a skill name to a directory. Lazy children registered by an earlier
+/// load in this session win (their hint names a specific compiled dependency);
+/// otherwise the workspace catalog is searched by directory name, then by
+/// frontmatter name. Anything ambiguous is an error, never a guess.
+fn resolve_skill_dir(
+    root: &Path,
+    name: &str,
+    session: &Session,
+) -> Result<(PathBuf, Option<LazyTarget>)> {
+    match session.lazy.get(name) {
+        Some(Some(target)) => return Ok((target.dir.clone(), Some(target.clone()))),
+        Some(None) => {
+            return Err(SkillError::new(
+                "E_SKILL_AMBIGUOUS",
+                format!("{name:?} was resolved to different sources by different parents"),
+            ))
+        }
+        None => {}
+    }
+    let discovered = discover_skills(root)?;
+    let mut matches: Vec<PathBuf> = discovered
+        .iter()
+        .filter(|dir| {
+            dir.file_name()
+                .map(|n| n.to_string_lossy() == name)
+                .unwrap_or(false)
+        })
+        .cloned()
+        .collect();
+    if matches.is_empty() {
+        for dir in &discovered {
+            if load_skill(dir)
+                .map(|skill| skill.name == name)
+                .unwrap_or(false)
+            {
+                matches.push(dir.clone());
+            }
+        }
+    }
+    match matches.len() {
+        1 => Ok((matches.pop().unwrap(), None)),
+        n if n > 1 => Err(SkillError::new(
+            "E_SKILL_AMBIGUOUS",
+            format!("{name:?} matches {n} workspace skills; rename one to disambiguate"),
+        )),
+        _ => Err(SkillError::new(
+            "E_SKILL_NOT_FOUND",
+            format!("no skill named {name:?}"),
+        )),
+    }
+}
+
+fn load_skill_tool(
+    root: &Path,
+    args: &Value,
+    host_ctx: &Value,
+    session: &mut Session,
+) -> Result<Value> {
     let name = args
         .get("name")
         .and_then(Value::as_str)
         .ok_or_else(|| SkillError::new("E_PARAM_INVALID", "load_skill requires a name"))?;
-    let dir = discover_skills(root)?
-        .into_iter()
-        .find(|d| {
-            d.file_name()
-                .map(|n| n.to_string_lossy() == name)
-                .unwrap_or(false)
-        })
-        .ok_or_else(|| SkillError::new("E_SKILL_NOT_FOUND", format!("no skill named {name:?}")))?;
+    let (dir, lazy_target) = resolve_skill_dir(root, name, session)?;
     let skill = load_skill(&dir)?;
     let lock = lockfile::load(&root.join("skillbuild.lock.json"))?;
     if let Some(pin) = args.get("version").and_then(Value::as_str) {
-        let key = format!("path:{}", relative_identity(&dir, root));
-        let resolved = lock
-            .as_ref()
-            .and_then(|l| l.sources.get(&key))
-            .and_then(|e| e.version.clone())
-            .unwrap_or_else(|| skill.version.clone());
+        let resolved = match &lazy_target {
+            Some(target) => target
+                .version
+                .clone()
+                .unwrap_or_else(|| skill.version.clone()),
+            None => {
+                let key = format!("path:{}", relative_identity(&dir, root));
+                lock.as_ref()
+                    .and_then(|l| l.sources.get(&key))
+                    .and_then(|e| e.version.clone())
+                    .unwrap_or_else(|| skill.version.clone())
+            }
+        };
         if pin != resolved {
             return Err(SkillError::new(
                 "E_VERSION_PIN_MISMATCH",
@@ -361,12 +459,17 @@ fn load_skill_tool(root: &Path, args: &Value, host_ctx: &Value) -> Result<Value>
     let mut options = CompileOptions::new(root.to_path_buf());
     options.lockfile = lock;
     let compiled = compile_skill(&dir, params, host_ctx, &options)?;
+    register_lazy(session, &compiled);
+    let source = match &lazy_target {
+        Some(target) => target.source.clone(),
+        None => format!("path:{}", relative_identity(&dir, root)),
+    };
     Ok(json!({
         "content": [{ "type": "text", "text": compiled.markdown }],
         "structuredContent": {
             "meta": {
                 "version": skill.version,
-                "source": format!("path:{}", relative_identity(&dir, root)),
+                "source": source,
                 "tokenEstimate": compiled.markdown.chars().count() / 4,
                 "imports": compiled.provenance.get("imports").cloned().unwrap_or_else(|| json!([])),
             }

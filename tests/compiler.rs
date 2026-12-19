@@ -3,7 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
-use skillbuild::compiler::{compile_skill, relative_identity, CompileOptions};
+use skillbuild::compiler::{artifact, compile_skill, relative_identity, CompileOptions};
 use skillbuild::digest::dir_digest;
 use skillbuild::lockfile::{self, LockedSource};
 use skillbuild::manifest::{discover_skills, load_skill};
@@ -318,6 +318,57 @@ fn bundle_inlines_lazy_imports_but_never_unverified_ones() {
     let out = compile_skill(&ws.join("parent"), json!({}), &host_ctx(), &unverified).unwrap();
     assert!(out.markdown.contains("available-lazy-imports"));
     assert!(!out.markdown.contains("Child content."));
+
+    let _ = fs::remove_dir_all(&ws);
+}
+
+/// A compiled artifact must still be a valid v1 skill: frontmatter with the
+/// required keys, a non-empty body, and no unresolved template syntax.
+#[test]
+fn compiled_output_round_trips_as_a_v1_skill() {
+    let ws = temp_dir("roundtrip");
+    v2_skill(&ws, "child", "", "Child guidance.\n");
+    v2_skill(
+        &ws,
+        "parent",
+        "params:\n  type: object\n  properties:\n    level:\n      type: string\n      default: info\nimports:\n  kid:\n    ref: \"path:../child\"\n    mode: inline\n  later:\n    ref: \"path:../child\"\n    mode: lazy\n",
+        "Parent at {{ params.level }}.\n\n{% include \"kid\" %}\n",
+    );
+    lock_all(&ws);
+    let mut options = CompileOptions::new(ws.clone());
+    options.lockfile = lockfile::load(&ws.join("skillbuild.lock.json")).unwrap();
+    let out = compile_skill(&ws.join("parent"), json!({}), &host_ctx(), &options).unwrap();
+
+    // The model-facing output is body-only; the build artifact re-attaches the
+    // source frontmatter so it is itself a valid v1 skill.
+    assert!(!out.markdown.starts_with("---"));
+    let document = artifact(&ws.join("parent"), &out).unwrap();
+    assert!(document.ends_with(&out.markdown));
+
+    let rest = document.strip_prefix("---\n").expect("frontmatter");
+    let end = rest.find("\n---").expect("terminated frontmatter");
+    let front: serde_yaml_ng::Value = serde_yaml_ng::from_str(&rest[..end]).unwrap();
+    let map = front.as_mapping().expect("frontmatter mapping");
+    assert!(map.get("name").and_then(|v| v.as_str()).is_some());
+    assert!(map.get("description").and_then(|v| v.as_str()).is_some());
+
+    let body = &rest[end + 4..];
+    assert!(body.contains("Parent at info."));
+    assert!(body.contains("Child guidance."));
+    assert!(!body.contains("{{"), "unresolved param: {body}");
+    assert!(!body.contains("{%"), "unresolved directive: {body}");
+
+    // Lazy children are exposed with where they resolved, so a host can make
+    // the hint loadable.
+    let later = out
+        .lazy
+        .iter()
+        .find(|l| l.alias == "later")
+        .expect("lazy reference");
+    assert_eq!(later.name, "child");
+    assert_eq!(later.version.as_deref(), Some("1.0.0"));
+    assert_eq!(later.source, "path:child");
+    assert!(later.dir.ends_with("child"));
 
     let _ = fs::remove_dir_all(&ws);
 }

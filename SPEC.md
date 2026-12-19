@@ -551,7 +551,7 @@ and `skillbuild.keys.json` (`{"keys": {"<keyId>": "<base64 public key>"}}`).
 
 | Command | Behavior |
 |---|---|
-| `skillbuild build` | Compile every skill; write `dist/<skill>/SKILL.md` and `provenance.json`. `--frozen` requires every import to resolve from the lockfile; `--bundle` inlines every verified import into one self-contained artifact. |
+| `skillbuild build` | Compile every skill; write `<out>/<skill>/SKILL.md` and `provenance.json` (default out is `dist`). The written artifact is the complete skill: source frontmatter verbatim plus the compiled body, so it is itself a valid v1 `SKILL.md`. `--frozen` requires every import to resolve from the lockfile; `--bundle` inlines every verified import into one self-contained artifact; `--out` selects the artifact directory. |
 | `skillbuild build --check` | Compile in memory and byte-compare with committed artifacts; drift is `E_BUILD_DRIFT`. Writes nothing. |
 | `skillbuild wrap <dir> --import <alias>` | Authoring-time flattening (Section 9.1.1): print the merged params schema and the binding block to paste into the manifest. Supports `--include`, `--exclude`, `--rename child=parent`, `--root`. Warns (`W_PARAM_SHADOW`) when a wrapper param overrides an import param of the same name with a different schema. |
 | `skillbuild ci` | One-command pipeline: frozen lockfile resolution (Section 9.5) -> `verify` -> `build --check` from the lockfile. |
@@ -590,6 +590,12 @@ Output: an array of `{ name, description, version, params: [{name, type, require
 
 Input: `{ "name": string, "params": object?, "version": string? }`. A pin MUST equal
 the lockfile-resolved version (`E_VERSION_PIN_MISMATCH`).
+
+Name resolution is deterministic and never guesses. Lazy children named by a parent
+compiled earlier in the same session resolve first (so a hint stays loadable even when
+the child lives outside the served workspace, e.g. in the git cache); then workspace
+skills by directory name, then by frontmatter name. A name that resolves to different
+sources is `E_SKILL_AMBIGUOUS`.
 
 Success: `{ "markdown": string, "meta": { version, source, trust, tokenEstimate, imports: [{alias, ref, mode, trust}] } }`.
 
@@ -678,6 +684,7 @@ interface carries no params or session ctx, by SEP-2640's design.
 | `E_REF_SYNTAX` | reference violates the Section 9.2 grammar | partial (`E_REF_UNSUPPORTED`) |
 | `E_REF_UNSUPPORTED` | scheme not supported by this resolver | yes |
 | `E_VERSION_PIN_MISMATCH` | `load_skill` pin differs from the resolved version | yes |
+| `E_SKILL_AMBIGUOUS` | one skill name resolves to different sources | yes |
 | `E_TOOL_UNKNOWN` | unknown MCP tool name | yes |
 | `E_RESOURCE_NOT_FOUND` | unknown MCP resource or directory URI (SEP-2640 layer) | yes |
 | `E_BUILD_DRIFT` | committed artifact differs from recompiled output | yes |
@@ -706,6 +713,6 @@ release and is renumbered 1.0. From the last draft:
 
 ## 16. Unverified & Open Items
 
-- Ecosystem status claims from the source design document were not independently verified (community servers, RFC numbers), except SEP-2640, now confirmed as the official MCP Skills Extension (`io.modelcontextprotocol/skills`) serving skills as resources; the reference `serve` command implements the tools-based fallback instead. Re-check the rest before relying on them.
+- Ecosystem status claims from the source design document were not independently verified (community servers, RFC numbers), except SEP-2640, now confirmed as the official MCP Skills Extension (`io.modelcontextprotocol/skills`) serving skills as resources; `serve` implements both the extension and the tools surface. Re-check the rest before relying on them.
 - The `pattern` regex dialect and the reference compiler's Rust regex subset diverge from full ECMA-262.
 - Deeper lint detectors (tool conflicts, severity inversion) and a signing CLI remain unimplemented.

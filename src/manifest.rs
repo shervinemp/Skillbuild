@@ -32,6 +32,8 @@ pub struct Skill {
     pub precedence: String,
     pub strict_trust: bool,
     pub template: String,
+    /// `SKILL.md` frontmatter exactly as written (normalized line endings).
+    pub frontmatter: String,
     pub is_v2: bool,
     pub allowed_tools: Vec<String>,
 }
@@ -208,6 +210,7 @@ pub fn load_skill(dir: &Path) -> Result<Skill> {
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
             template,
+            frontmatter: front,
             is_v2: true,
             allowed_tools,
         });
@@ -226,6 +229,7 @@ pub fn load_skill(dir: &Path) -> Result<Skill> {
         precedence: "root-first".to_string(),
         strict_trust: false,
         template: body,
+        frontmatter: front,
         is_v2: false,
         allowed_tools,
     })

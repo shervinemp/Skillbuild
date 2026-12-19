@@ -1,5 +1,6 @@
 //! End-to-end test of the MCP stdio server (`skillbuild serve`).
 
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -14,11 +15,11 @@ fn examples_root() -> PathBuf {
         .unwrap()
 }
 
-fn serve_requests(requests: &[&str]) -> Vec<Value> {
+fn serve_requests(root: &Path, requests: &[&str]) -> Vec<Value> {
     let exe = env!("CARGO_BIN_EXE_skillbuild");
     let mut child = Command::new(exe)
         .arg("serve")
-        .arg(examples_root())
+        .arg(root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -51,7 +52,7 @@ fn mcp_stdio_roundtrip() {
         // Resending ctx replaces the session value: the unknown tier selects the fallback branch.
         r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"_meta":{"skillbuild/session-ctx":{"ctxVersion":"1.0","model":{"reasoning_tier":"unknown"}}},"name":"load_skill","arguments":{"name":"api-security-audit","params":{"framework":"fastapi"}}}}"#,
     ];
-    let responses = serve_requests(&requests);
+    let responses = serve_requests(&examples_root(), &requests);
     assert_eq!(
         responses.len(),
         6,
@@ -108,7 +109,7 @@ fn skills_extension_over_resources() {
         r#"{"jsonrpc":"2.0","id":7,"method":"resources/directory/read","params":{"uri":"skill://owasp-api"}}"#,
         r#"{"jsonrpc":"2.0","id":8,"method":"resources/list"}"#,
     ];
-    let responses = serve_requests(&requests);
+    let responses = serve_requests(&examples_root(), &requests);
     assert_eq!(responses.len(), requests.len());
 
     let capabilities = &responses[0]["result"]["capabilities"];
@@ -198,4 +199,120 @@ fn mcp_core_is_embeddable() {
     let response = handle(&root, &call, &mut session).unwrap().unwrap();
     let markdown = response["result"]["content"][0]["text"].as_str().unwrap();
     assert!(markdown.contains("Work methodically"));
+}
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("skillbuild-mcp-{}-{tag}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn write(path: &Path, content: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, content).unwrap();
+}
+
+#[test]
+fn load_skill_reports_metadata_and_param_summaries() {
+    let requests = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_skills","arguments":{"query":"owasp-api"}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"load_skill","arguments":{"name":"api-security-audit","params":{"framework":"fastapi"}}}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"load_skill","arguments":{"name":"api-security-audit","version":"9.9.9"}}}"#,
+    ];
+    let responses = serve_requests(&examples_root(), &requests);
+    assert_eq!(responses.len(), 4);
+
+    // Param summaries carry the constraints a model needs to pass valid args.
+    let payload = responses[1]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    let results: Value = serde_json::from_str(payload).unwrap();
+    let owasp = results
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["name"] == "owasp-api")
+        .expect("owasp-api in results");
+    let strictness = owasp["params"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["name"] == "strictness")
+        .expect("strictness summary");
+    assert!(strictness["enum"].is_array());
+    assert!(strictness["default"].is_string());
+    assert_eq!(strictness["required"], false);
+
+    // load_skill reports version, source and the imports it resolved.
+    let meta = &responses[2]["result"]["structuredContent"]["meta"];
+    assert_eq!(meta["version"], "1.2.0");
+    assert_eq!(meta["source"], "path:api-security-audit");
+    assert!(meta["tokenEstimate"].is_u64());
+    let imports = meta["imports"].as_array().unwrap();
+    assert!(imports
+        .iter()
+        .any(|i| i["alias"] == "owasp" && i["mode"] == "inline"));
+    assert!(imports
+        .iter()
+        .any(|i| i["alias"] == "sarif" && i["mode"] == "lazy"));
+
+    // A pin that does not match the resolved version is an error.
+    assert_eq!(responses[3]["result"]["isError"], true);
+    let error = responses[3]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(error.contains("E_VERSION_PIN_MISMATCH"), "{error}");
+}
+
+#[test]
+fn lazy_children_resolve_by_name_and_ambiguity_errors() {
+    // .vendor is hidden, so these children are not in the served catalog:
+    // the only way to load them is the lazy hint registered by a parent.
+    let ws = temp_dir("lazy");
+    for (parent, child) in [("parent-a", "kid-a"), ("parent-b", "kid-b")] {
+        write(
+            &ws.join(parent).join("SKILL.md"),
+            &format!("---\nname: {parent}\ndescription: t\n---\nfallback\n"),
+        );
+        write(
+            &ws.join(parent).join("skillbuild.yaml"),
+            &format!(
+                "name: {parent}\ndescription: t\nversion: \"1.0.0\"\nformat: \"1.0\"\nimports:\n  kid:\n    ref: \"path:../.vendor/{child}\"\n    mode: lazy\n"
+            ),
+        );
+        write(
+            &ws.join(".vendor").join(child).join("SKILL.md"),
+            "---\nname: shared-kid\ndescription: t\n---\nvendored body\n",
+        );
+    }
+    let requests = [
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#,
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"load_skill","arguments":{"name":"parent-a"}}}"#,
+        r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"load_skill","arguments":{"name":"shared-kid"}}}"#,
+        r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"load_skill","arguments":{"name":"parent-b"}}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"load_skill","arguments":{"name":"shared-kid"}}}"#,
+    ];
+    let responses = serve_requests(&ws, &requests);
+    assert_eq!(responses.len(), 5);
+
+    // The child named by the hint loads from where the parent resolved it.
+    let markdown = responses[2]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(markdown.contains("vendored body"));
+    assert_eq!(
+        responses[2]["result"]["structuredContent"]["meta"]["source"],
+        "path:.vendor/kid-a"
+    );
+
+    // A second parent resolving the same name elsewhere makes it ambiguous.
+    assert_eq!(responses[4]["result"]["isError"], true);
+    let error = responses[4]["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap();
+    assert!(error.contains("E_SKILL_AMBIGUOUS"), "{error}");
+
+    let _ = fs::remove_dir_all(&ws);
 }

@@ -3,7 +3,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
-use skillbuild::compiler::{compile_skill, lock_workspace, resolve_import, CompileOptions};
+use skillbuild::compiler::{
+    artifact, compile_skill, lock_workspace, resolve_import, CompileOptions,
+};
 use skillbuild::error::{Result, SkillError};
 use skillbuild::lockfile::{load as load_lockfile, save as save_lockfile};
 
@@ -83,6 +85,8 @@ COMMON OPTIONS
   --check              Compare instead of writing (build, lock)
   --frozen             Resolve only from the lockfile (build)
   --bundle             Inline every import into a self-contained artifact (build, ci)
+  --out <dir>          Artifact directory, relative to root (build, ci; default: dist)
+  --strict             Non-zero exit when lint finds warnings
   --params key=value   Set a skill parameter (repeatable)
   --skill <name>       Restrict to one skill
   --ctx <file.json>    Host context payload
@@ -111,12 +115,13 @@ EXAMPLES
         }
         "build" => {
             "\
-skillbuild build [root] [--skill <name>] [--params key=value] [--check] [--frozen] [--bundle] [--ctx <file>]
+skillbuild build [root] [--skill <name>] [--params key=value] [--check] [--frozen] [--bundle] [--out <dir>] [--ctx <file>]
 
 Compile matching skills into <root>/dist/<name>/SKILL.md plus provenance.json.
 With --check, compare against committed artifacts and fail on drift.
 With --frozen, every import must resolve from the lockfile.
 With --bundle, every verified import is inlined into one self-contained skill.
+With --out, write to another directory (e.g. .opencode/skills for OpenCode).
 
 EXAMPLES
   skillbuild build .
@@ -130,9 +135,10 @@ Resolve imports and write skillbuild.lock.json (or verify it with --check)."
         }
         "lint" => {
             "\
-skillbuild lint [root]
+skillbuild lint [root] [--strict]
 
-Print workspace warnings (unused imports, ctx fallthrough, contradictions)."
+Print workspace warnings (unused imports, ctx fallthrough, contradictions,
+param mismatches). With --strict, exit non-zero if there are warnings."
         }
         "graph" => {
             "\
@@ -150,7 +156,7 @@ Check lockfile digests and Ed25519 signatures of every pinned source."
         }
         "ci" => {
             "\
-skillbuild ci [root] [--skill <name>] [--params key=value] [--bundle] [--ctx <file>]
+skillbuild ci [root] [--skill <name>] [--params key=value] [--bundle] [--out <dir>] [--ctx <file>]
 
 Run the full pipeline: frozen lockfile resolution, verify, then build --check
 for committed artifacts. Never writes; upstream movement is only reported by
@@ -185,6 +191,8 @@ struct CommonArgs {
     check: bool,
     frozen: bool,
     bundle: bool,
+    strict: bool,
+    out: PathBuf,
     skill: Option<String>,
     ctx: Option<PathBuf>,
 }
@@ -196,6 +204,8 @@ fn parse_common(args: &[String]) -> Result<CommonArgs> {
         check: false,
         frozen: false,
         bundle: false,
+        strict: false,
+        out: PathBuf::from("dist"),
         skill: None,
         ctx: None,
     };
@@ -205,6 +215,14 @@ fn parse_common(args: &[String]) -> Result<CommonArgs> {
             "--check" => out.check = true,
             "--frozen" => out.frozen = true,
             "--bundle" => out.bundle = true,
+            "--strict" => out.strict = true,
+            "--out" => {
+                i += 1;
+                out.out =
+                    PathBuf::from(args.get(i).cloned().ok_or_else(|| {
+                        SkillError::new("E_CLI_USAGE", "--out needs a directory")
+                    })?);
+            }
             "--params" => {
                 i += 1;
                 let kv = args
@@ -248,8 +266,13 @@ fn parse_common(args: &[String]) -> Result<CommonArgs> {
     Ok(out)
 }
 
-fn discover_skills(root: &Path) -> Result<Vec<PathBuf>> {
-    fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+fn discover_skills(root: &Path, exclude: Option<&Path>) -> Result<Vec<PathBuf>> {
+    fn walk(dir: &Path, exclude: Option<&Path>, out: &mut Vec<PathBuf>) -> Result<()> {
+        if let Some(exclude) = exclude {
+            if dir.starts_with(exclude) {
+                return Ok(());
+            }
+        }
         if dir.join("SKILL.md").is_file() {
             out.push(dir.to_path_buf());
         }
@@ -260,13 +283,13 @@ fn discover_skills(root: &Path) -> Result<Vec<PathBuf>> {
                 continue;
             }
             if entry.file_type()?.is_dir() {
-                walk(&entry.path(), out)?;
+                walk(&entry.path(), exclude, out)?;
             }
         }
         Ok(())
     }
     let mut out = Vec::new();
-    walk(root, &mut out)?;
+    walk(root, exclude, &mut out)?;
     out.sort();
     Ok(out)
 }
@@ -422,7 +445,8 @@ fn cmd_build(args: &[String]) -> Result<()> {
 
     let mut failed = false;
     let mut compiled_any = false;
-    for dir in discover_skills(&common.root)? {
+    let out_root = common.root.join(&common.out);
+    for dir in discover_skills(&common.root, Some(&out_root))? {
         let name = dir
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -440,17 +464,18 @@ fn cmd_build(args: &[String]) -> Result<()> {
             &options,
         ) {
             Ok(compiled) => {
-                let out_dir = common.root.join("dist").join(&name);
+                let out_dir = out_root.join(&name);
                 let md_path = out_dir.join("SKILL.md");
+                let document = artifact(&dir, &compiled)?;
                 if common.check {
                     let existing = fs::read_to_string(&md_path).unwrap_or_default();
-                    if existing != compiled.markdown {
+                    if existing != document {
                         eprintln!("E_BUILD_DRIFT: {}", display_path(&md_path));
                         failed = true;
                     }
                 } else {
                     fs::create_dir_all(&out_dir)?;
-                    fs::write(&md_path, &compiled.markdown)?;
+                    fs::write(&md_path, &document)?;
                     fs::write(
                         out_dir.join("provenance.json"),
                         format!("{}\n", serde_json::to_string_pretty(&compiled.provenance)?),
@@ -501,6 +526,9 @@ fn cmd_lint(args: &[String]) -> Result<()> {
         println!("{warning}");
     }
     println!("{} warning(s)", warnings.len());
+    if common.strict && !warnings.is_empty() {
+        std::process::exit(1);
+    }
     Ok(())
 }
 
@@ -639,7 +667,8 @@ fn cmd_ci(args: &[String]) -> Result<()> {
         None => json!({ "ctxVersion": "1.0" }),
     };
     let mut checked = 0;
-    for dir in discover_skills(&common.root)? {
+    let out_root = common.root.join(&common.out);
+    for dir in discover_skills(&common.root, Some(&out_root))? {
         let name = dir
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
@@ -649,8 +678,8 @@ fn cmd_ci(args: &[String]) -> Result<()> {
                 continue;
             }
         }
-        let artifact = common.root.join("dist").join(&name).join("SKILL.md");
-        if !artifact.is_file() {
+        let artifact_path = out_root.join(&name).join("SKILL.md");
+        if !artifact_path.is_file() {
             continue;
         }
         let compiled = compile_skill(
@@ -659,9 +688,12 @@ fn cmd_ci(args: &[String]) -> Result<()> {
             &host_ctx,
             &build_options,
         )?;
-        let committed = fs::read_to_string(&artifact)?;
-        if committed != compiled.markdown {
-            return Err(SkillError::new("E_BUILD_DRIFT", display_path(&artifact)));
+        let committed = fs::read_to_string(&artifact_path)?;
+        if committed != artifact(&dir, &compiled)? {
+            return Err(SkillError::new(
+                "E_BUILD_DRIFT",
+                display_path(&artifact_path),
+            ));
         }
         checked += 1;
     }

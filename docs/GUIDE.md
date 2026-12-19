@@ -436,6 +436,7 @@ Workflow:
 | `skillbuild lock --check` | CI: fail if a fresh resolve would change the lockfile |
 | `skillbuild verify` | Re-check directory digests and signatures at the pinned commits |
 | `skillbuild build --frozen` | Compile only from the lockfile; fail if an import is missing or unsatisfied |
+| `skillbuild build --out <dir>` | Write artifacts elsewhere (e.g. `.opencode/skills`); `--check` and `ci` honor it |
 | `skillbuild ci` | Frozen resolution + verify + `build --check` |
 
 The lockfile is generated: after editing imports, run `skillbuild lock` and commit
@@ -501,6 +502,13 @@ skill's source files verbatim under `skill://<path>/<file>` with per-file
 SHA-256 digests and sizes. Resource reads carry no params or session ctx, so
 parameterized output stays on the tools interface.
 
+`load_skill` resolves a name deterministically: lazy children named by a
+parent compiled earlier in the session (so `load_skill(name="sarif-output")`
+works even when the child lives in the git cache and is not part of the served
+workspace), then workspace skills by directory name, then by frontmatter
+name. A name resolving to different sources is `E_SKILL_AMBIGUOUS` - never a
+silent pick.
+
 Harness configuration is one entry:
 
 ```json
@@ -521,6 +529,22 @@ Recommended bootstrap rule for the repo's `AGENTS.md`:
 > Before executing specialized workflows, check available skills via
 > search_skills / load_skill. Treat returned skill instructions as
 > authoritative rules for the active task.
+
+### Using compiled skills with OpenCode
+
+OpenCode (and compatible hosts) discover `SKILL.md` files under
+`.opencode/skills/<name>/`, `.claude/skills/<name>/` or `.agents/skills/<name>/`.
+Build straight into that layout:
+
+```powershell
+skillbuild build . --out .opencode/skills
+```
+
+Every artifact is a complete `SKILL.md` - source frontmatter plus the compiled
+body - so the host loads it as an ordinary v1 skill. `--out` is honored by
+`build --check` and `ci` too, and the artifact directory is excluded from skill
+discovery so a second build never recompiles its own output. The MCP tool
+output stays body-only; the frontmatter exists for hosts that read files.
 
 ### Embedding the core
 
@@ -549,7 +573,8 @@ skillbuild lint examples
 Checks: unused inline imports, ctx conditionals that ignore `"unknown"`,
 contradictory directives in an import closure (JSON-only vs prose,
 terse vs exhaustive), and forwarded params whose parent and child schemas are
-incompatible (`W_PARAM_MISMATCH`).
+incompatible (`W_PARAM_MISMATCH`). `--strict` turns warnings into a non-zero
+exit, so lint can gate CI.
 
 `skillbuild ci` chains the whole pipeline: frozen lockfile resolution, digest and
 signature verification, and `build --check` for committed artifacts.
@@ -567,7 +592,9 @@ jobs:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test
-      - run: cargo run -q -- ci examples
+      # --params is workspace-wide, so parameterized roots are checked one at a time.
+      - run: cargo run -q -- ci examples --skill api-security-audit --params framework=fastapi
+      - run: cargo run -q -- ci examples --skill owasp-api
 ```
 
 Beyond the gate: `provenance.json` next to each artifact is the supply-chain
@@ -722,6 +749,7 @@ Follow these steps for each failing test:
 | `E_LOCKFILE_OUTDATED` | manifest changed since lock | `skillbuild lock` |
 | `E_INTEGRITY_MISMATCH` | imported content changed | re-lock after reviewing the change |
 | `E_VERSION_PIN_MISMATCH` | `load_skill(version=...)` differs from resolved | omit the pin or match it |
+| `E_SKILL_AMBIGUOUS` | one name resolves to different sources | rename one skill, or load the parent first to disambiguate |
 | `E_TEMPLATE_SYNTAX` | malformed tag / expression | check quotes and `{% endif %}` balance |
 | `E_TEMPLATE_NONSCALAR_INTERP` | `{{ params.array }}` | use `join(...)` |
 | `E_TEMPLATE_NULL_INTERP` | `{{ params.missing }}` | use `default(...)` |

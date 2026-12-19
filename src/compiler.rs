@@ -55,6 +55,23 @@ impl CompileOptions {
 pub struct Compiled {
     pub markdown: String,
     pub provenance: Value,
+    /// Lazy children emitted in the output, with where they resolved. A host
+    /// serving this skill can use these to make `load_skill(name=...)` work
+    /// for children that live outside the served workspace (git cache).
+    pub lazy: Vec<LazyReference>,
+}
+
+/// A lazy import as the model should load it later: the child skill's name,
+/// its resolved directory, and the version/params the hint carries.
+#[derive(Clone, Debug)]
+pub struct LazyReference {
+    pub alias: String,
+    pub name: String,
+    pub dir: PathBuf,
+    pub version: Option<String>,
+    pub params: Value,
+    /// Canonical source identity, matching a lockfile key.
+    pub source: String,
 }
 
 /// A resolved import: where its files are, its canonical identity, and the
@@ -616,6 +633,7 @@ pub fn compile_skill(
     root_tools.sort();
     root_tools.dedup();
     let mut provenance_imports = Vec::new();
+    let mut lazy_refs = Vec::new();
     let mut stack = Vec::new();
     let markdown = compile_node(
         &skill,
@@ -625,6 +643,7 @@ pub fn compile_skill(
         0,
         options,
         &mut provenance_imports,
+        &mut lazy_refs,
         &root_tools,
     )?;
     let markdown = canonicalize(&markdown);
@@ -652,7 +671,23 @@ pub fn compile_skill(
     Ok(Compiled {
         markdown,
         provenance,
+        lazy: lazy_refs,
     })
+}
+
+/// The complete `SKILL.md` artifact for a compiled skill: the source
+/// frontmatter verbatim, then the compiled body. `build` writes this, so the
+/// artifact is itself a valid v1 skill (loadable by hosts like OpenCode). The
+/// model-facing tool output stays body-only in [`Compiled::markdown`].
+pub fn artifact(skill_dir: &Path, compiled: &Compiled) -> Result<String> {
+    let skill = load_skill(skill_dir)?;
+    if skill.frontmatter.trim().is_empty() {
+        return Ok(compiled.markdown.clone());
+    }
+    Ok(format!(
+        "---\n{}\n---\n\n{}",
+        skill.frontmatter, compiled.markdown
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -664,6 +699,7 @@ fn compile_node(
     depth: usize,
     options: &CompileOptions,
     provenance: &mut Vec<Value>,
+    lazy_refs: &mut Vec<LazyReference>,
     root_tools: &[String],
 ) -> Result<String> {
     let identity = relative_identity(&skill.dir, &options.workspace_root);
@@ -798,6 +834,7 @@ fn compile_node(
                 depth + 1,
                 options,
                 provenance,
+                lazy_refs,
                 root_tools,
             )?;
             includes.insert(
@@ -809,15 +846,24 @@ fn compile_node(
                 ),
             );
         } else {
+            let version = if child.is_v2 {
+                Some(child.version.clone())
+            } else {
+                None
+            };
+            lazy_refs.push(LazyReference {
+                alias: alias.clone(),
+                name: child.name.clone(),
+                dir: source.dir.clone(),
+                version: version.clone(),
+                params: bound_params.clone(),
+                source: source.identity.clone(),
+            });
             lazy.push((
                 alias.clone(),
                 child.name.clone(),
                 bound_params,
-                if child.is_v2 {
-                    Some(child.version.clone())
-                } else {
-                    None
-                },
+                version,
                 import.reference.clone(),
             ));
         }

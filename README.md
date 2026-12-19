@@ -128,6 +128,7 @@ skillbuild build  examples --skill owasp-api                 # compile one skill
 skillbuild build  examples --skill api-security-audit --params framework=fastapi
 skillbuild build  examples --skill api-security-audit --params framework=fastapi --check
 skillbuild build  examples --skill api-security-audit --bundle   # self-contained artifact
+skillbuild build  examples --out .opencode/skills           # host-ready layout
 skillbuild lint   examples
 skillbuild graph  examples                                  # which skills require which locked sources
 skillbuild verify examples                                  # signatures + directory digests
@@ -137,7 +138,7 @@ skillbuild serve  examples                                  # MCP stdio server (
 ```
 
 Options: `--check`, `--params key=value` (repeatable), `--skill name`, `--ctx file.json`,
-`--help`, `--version`.
+`--out dir`, `--strict`, `--help`, `--version`.
 
 Implemented: manifest loading, params defaults/validation, ctx defaults and
 negotiation, `path:` imports (inline/lazy, DAG cycle and depth checks, trust
@@ -145,7 +146,8 @@ verification against the lockfile, inline downgrade for unverified imports with
 quarantine placeholders, tool-permission monotonicity), the restricted template engine,
 canonical output, provenance, the canonical directory digest, and an MCP server
 (`serve` over stdio, or the embeddable `mcp::handle` core) implementing both the
-SEP-2640 Skills Extension and the 2-tool fallback.
+SEP-2640 Skills Extension and the 2-tool surface, with session-scoped lazy-child
+resolution.
 
 Ecosystem compatibility is test-enforced, not just claimed: the template subset is
 differentially tested against Jinja2 (`minijinja`) with every divergence pinned, params

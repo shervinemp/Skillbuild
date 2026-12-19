@@ -82,3 +82,65 @@ fn unknown_option_is_a_usage_error() {
     assert!(!out.status.success());
     assert!(String::from_utf8_lossy(&out.stderr).contains("E_CLI_USAGE"));
 }
+
+#[test]
+fn build_out_dir_is_configurable_and_excluded_from_discovery() {
+    let dir = temp_dir("out");
+    let target = dir.join("demo");
+    let path = target.to_str().unwrap();
+    assert!(run_cli(&["init", path]).status.success());
+
+    let out = run_cli(&["build", path, "--out", "built"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(target.join("built").join("demo").join("SKILL.md").is_file());
+
+    // --check compares against the same layout.
+    let out = run_cli(&["build", path, "--out", "built", "--check"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    // A second build must not discover its own artifacts as source skills.
+    let out = run_cli(&["build", path, "--out", "built"]);
+    assert!(out.status.success());
+    assert!(!target.join("built").join("demo").join("demo").exists());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn lint_strict_fails_on_warnings() {
+    let dir = temp_dir("strict");
+    let skill = dir.join("demo");
+    fs::create_dir_all(&skill).unwrap();
+    fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: demo\ndescription: t\n---\nfallback\n",
+    )
+    .unwrap();
+    fs::write(
+        skill.join("skillbuild.yaml"),
+        "name: demo\ndescription: t\nversion: \"1.0.0\"\nformat: \"1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        skill.join("SKILL.tmpl.md"),
+        "{% if ctx.model == \"fast\" %}fast{% endif %}\n",
+    )
+    .unwrap();
+
+    let out = run_cli(&["lint", dir.to_str().unwrap()]);
+    assert!(out.status.success());
+    assert!(String::from_utf8_lossy(&out.stdout).contains("W_CTX_UNKNOWN_FALLTHROUGH"));
+
+    let out = run_cli(&["lint", dir.to_str().unwrap(), "--strict"]);
+    assert!(!out.status.success());
+
+    let _ = fs::remove_dir_all(&dir);
+}
