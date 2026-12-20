@@ -25,11 +25,16 @@ integrity, or a server.
 > and is not endorsed by its maintainers. "v1" in these documents refers to the
 > published agentskills.io format; "Skillbuild" refers to this profile.
 
-## 60-second quickstart
+## Install
 
 ```powershell
 cargo install --path .        # puts `skillbuild` on PATH
 # or: cargo build --release   # binary at target/release/skillbuild
+```
+
+## 60-second quickstart
+
+```powershell
 skillbuild init my-skill             # v1-valid SKILL.md + skillbuild.yaml
 skillbuild build my-skill            # compiles to my-skill/dist/my-skill/SKILL.md
 skillbuild serve .                   # MCP stdio server over the workspace
@@ -99,18 +104,18 @@ output.
 
 ## Contents
 
-- `docs/GUIDE.md` - the practical guide: concepts, quick start, templates, ctx,
+- [`docs/GUIDE.md`](docs/GUIDE.md) - the practical guide: concepts, quick start, templates, ctx,
   imports, lockfile, trust, MCP serving, worked examples, troubleshooting, FAQ.
-- `CRITIQUE.md` - audit of the original "Designing Skills v2" proposal and its 2.0-rc1
-  spec, with severity ratings and remedies.
-- `SPEC.md` - the complete Skillbuild specification (consolidated; supersedes the 2.0-rc1 draft).
-- `spec/schemas/` - JSON Schemas for `skillbuild.yaml`, the static `ctx` payload, and
+- [`SPEC.md`](SPEC.md) - the complete Skillbuild specification (consolidated; supersedes the 2.0-rc1 draft).
+- [`spec/schemas/`](spec/schemas) - JSON Schemas for `skillbuild.yaml`, the static `ctx` payload, and
   `skillbuild.lock.json`.
-- `spec/conformance/` - conformance fixture format and required coverage.
-- `SECURITY.md` - how to report vulnerabilities and what's in scope.
-- `examples/` - a worked multi-skill workspace: `api-security-audit` imports
+- [`spec/conformance/`](spec/conformance) - conformance fixture format and required coverage.
+- [`examples/`](examples) - a worked multi-skill workspace: `api-security-audit` imports
   `owasp-api` inline (with bound params) and `sarif-output` lazily.
-- `src/` - the reference compiler in Rust (single static binary, no runtime).
+- [`src/`](src) - the reference compiler in Rust (single static binary, no runtime).
+- [`SECURITY.md`](SECURITY.md) - how to report vulnerabilities and what's in scope.
+- [`CRITIQUE.md`](CRITIQUE.md) - historical: audit of the original "Designing Skills v2" proposal and
+  its 2.0-rc1 spec, with severity ratings and remedies.
 
 ## Reference compiler
 
@@ -173,6 +178,19 @@ are verified but there is no signing command.
 Design phase: the format is a draft, and the reference compiler covers the
 deterministic core, the MCP server (tools + SEP-2640), and `.well-known`
 distribution. See `SPEC.md` Section 16 for open items.
+
+## Contributing
+
+Issues and pull requests are welcome. Before sending a PR:
+
+```powershell
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test
+```
+
+`SPEC.md` is normative: behavior changes come with a spec update and, when the
+compiled output changes, updated conformance fixtures.
 
 ## License
 
