@@ -146,7 +146,8 @@ negotiation, `path:` imports (inline/lazy, DAG cycle and depth checks, trust
 verification against the lockfile, inline downgrade for unverified imports with
 quarantine placeholders, tool-permission monotonicity), `wellknown:` imports
 against the agentskills.io `.well-known/agent-skills` discovery draft
-(skill-md artifacts, digest-pinned, cached by digest), the restricted template
+(skill-md and zip/tar.gz archive artifacts, digest-pinned, cached by digest,
+archive extraction bounded and traversal-safe), the restricted template
 engine, canonical output, provenance, the canonical directory digest, and an
 MCP server (`serve` over stdio, or the embeddable `mcp::handle` core)
 implementing both the SEP-2640 Skills Extension and the 2-tool surface, with

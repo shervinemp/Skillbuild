@@ -248,15 +248,6 @@ pub fn resolve(reference: &str, options: &CompileOptions) -> Result<ResolvedSour
                 format!("{}: no skill named {:?}", wk.host, wk.name),
             )
         })?;
-    if entry.kind != "skill-md" {
-        return Err(SkillError::new(
-            "E_REF_UNSUPPORTED",
-            format!(
-                "{}: artifact type {:?} is not supported yet (only skill-md)",
-                wk.name, entry.kind
-            ),
-        ));
-    }
     let expected = entry
         .digest
         .strip_prefix("sha256:")
@@ -276,6 +267,15 @@ pub fn resolve(reference: &str, options: &CompileOptions) -> Result<ResolvedSour
             ));
         }
     }
+    let dir = cache_dir(&options.workspace_root, &wk.host, &wk.name, &expected);
+    if dir.join("SKILL.md").is_file() {
+        return Ok(ResolvedSource {
+            dir,
+            identity,
+            commit: Some(expected),
+            version: None,
+        });
+    }
 
     let artifact_url = join_url(&origin, &index_url, &entry.url);
     let bytes = fetch_url(&artifact_url)?;
@@ -286,26 +286,199 @@ pub fn resolve(reference: &str, options: &CompileOptions) -> Result<ResolvedSour
             format!("{artifact_url}: digest {actual}, index says {expected}"),
         ));
     }
-
-    let dir = cache_dir(&options.workspace_root, &wk.host, &wk.name, &actual);
-    let parent = dir.parent().unwrap_or(&options.workspace_root);
-    fs::create_dir_all(parent)?;
-    let tmp = parent.join(format!(".tmp-{}", std::process::id()));
-    if tmp.exists() {
-        fs::remove_dir_all(&tmp)?;
+    match entry.kind.as_str() {
+        "skill-md" => write_artifact(&dir, &bytes)?,
+        "archive" => extract_archive(&dir, &bytes)?,
+        other => {
+            return Err(SkillError::new(
+                "E_REF_UNSUPPORTED",
+                format!("{}: artifact type {other:?}", wk.name),
+            ))
+        }
     }
-    fs::create_dir_all(&tmp)?;
-    fs::write(tmp.join("SKILL.md"), &bytes)?;
-    if dir.exists() {
-        fs::remove_dir_all(&dir)?;
-    }
-    fs::rename(&tmp, &dir)?;
     Ok(ResolvedSource {
         dir,
         identity,
         commit: Some(actual),
         version: None,
     })
+}
+
+/// Staging directory next to the final cache entry, so installs are atomic.
+fn staging(dir: &Path) -> Result<PathBuf> {
+    let parent = dir.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(parent)?;
+    let tmp = parent.join(format!(".tmp-{}", std::process::id()));
+    if tmp.exists() {
+        fs::remove_dir_all(&tmp)?;
+    }
+    fs::create_dir_all(&tmp)?;
+    Ok(tmp)
+}
+
+fn install(tmp: &Path, dir: &Path) -> Result<()> {
+    if dir.exists() {
+        fs::remove_dir_all(dir)?;
+    }
+    fs::rename(tmp, dir)?;
+    Ok(())
+}
+
+fn write_artifact(dir: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = staging(dir)?;
+    fs::write(tmp.join("SKILL.md"), bytes)?;
+    install(&tmp, dir)
+}
+
+/// Extraction limits, aligned with SEP-2640's per-skill thresholds.
+const MAX_ARCHIVE_FILES: usize = 512;
+const MAX_ARCHIVE_BYTES: u64 = 16 * 1024 * 1024;
+
+/// A relative, non-escaping archive path.
+fn safe_relative(path: &Path) -> Result<PathBuf> {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::Normal(part) => out.push(part),
+            _ => {
+                return Err(SkillError::new(
+                    "E_PATH_ESCAPE",
+                    format!("archive entry escapes its root: {}", path.display()),
+                ))
+            }
+        }
+    }
+    if out.as_os_str().is_empty() {
+        return Err(SkillError::new(
+            "E_PATH_ESCAPE",
+            "archive entry has an empty path",
+        ));
+    }
+    Ok(out)
+}
+
+fn limit(file_count: usize, total: u64) -> Result<()> {
+    if file_count > MAX_ARCHIVE_FILES || total > MAX_ARCHIVE_BYTES {
+        return Err(SkillError::new(
+            "E_LIMIT_EXCEEDED",
+            format!("archive exceeds {MAX_ARCHIVE_FILES} files or {MAX_ARCHIVE_BYTES} bytes"),
+        ));
+    }
+    Ok(())
+}
+
+fn extract_zip(dest: &Path, bytes: &[u8]) -> Result<()> {
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))
+        .map_err(|e| SkillError::new("E_REF_UNSUPPORTED", format!("zip: {e}")))?;
+    let mut count = 0usize;
+    let mut total = 0u64;
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| SkillError::new("E_REF_UNSUPPORTED", format!("zip: {e}")))?;
+        let name = entry.name().to_string();
+        // Backslashes are separators on Windows only; reject for determinism.
+        if name.contains('\\') {
+            return Err(SkillError::new(
+                "E_PATH_ESCAPE",
+                format!("zip entry uses a backslash: {name}"),
+            ));
+        }
+        let path = safe_relative(Path::new(&name))?;
+        if entry.is_dir() {
+            fs::create_dir_all(dest.join(&path))?;
+            continue;
+        }
+        if entry.unix_mode().map(|m| m & 0o170000 == 0o120000) == Some(true) {
+            return Err(SkillError::new(
+                "E_UNSUPPORTED_FILE",
+                format!("symlink in archive: {name}"),
+            ));
+        }
+        count += 1;
+        total += entry.size();
+        limit(count, total)?;
+        let out = dest.join(&path);
+        if let Some(parent) = out.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut file = fs::File::create(&out)?;
+        std::io::copy(&mut entry, &mut file)?;
+    }
+    Ok(())
+}
+
+fn extract_tar_gz(dest: &Path, bytes: &[u8]) -> Result<()> {
+    let decoder = flate2::read::GzDecoder::new(bytes);
+    let mut archive = tar::Archive::new(decoder);
+    let mut count = 0usize;
+    let mut total = 0u64;
+    for entry in archive
+        .entries()
+        .map_err(|e| SkillError::new("E_REF_UNSUPPORTED", format!("tar: {e}")))?
+    {
+        let mut entry =
+            entry.map_err(|e| SkillError::new("E_REF_UNSUPPORTED", format!("tar: {e}")))?;
+        let kind = entry.header().entry_type();
+        if kind.is_dir() {
+            continue;
+        }
+        if !kind.is_file() {
+            return Err(SkillError::new(
+                "E_UNSUPPORTED_FILE",
+                format!(
+                    "archive entry {:?} is not a regular file",
+                    entry
+                        .path()
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default()
+                ),
+            ));
+        }
+        let path = entry
+            .path()
+            .map_err(|e| SkillError::new("E_REF_UNSUPPORTED", format!("tar: {e}")))?;
+        let path = safe_relative(&path)?;
+        count += 1;
+        total += entry.size();
+        limit(count, total)?;
+        let out = dest.join(&path);
+        if let Some(parent) = out.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut file = fs::File::create(&out)?;
+        std::io::copy(&mut entry, &mut file)?;
+    }
+    Ok(())
+}
+
+fn extract_archive(dir: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = staging(dir)?;
+    let result = if bytes.starts_with(&[0x50, 0x4b, 0x03, 0x04]) {
+        extract_zip(&tmp, bytes)
+    } else if bytes.starts_with(&[0x1f, 0x8b]) {
+        extract_tar_gz(&tmp, bytes)
+    } else {
+        Err(SkillError::new(
+            "E_REF_UNSUPPORTED",
+            "archive is neither zip nor tar.gz",
+        ))
+    };
+    let result = result.and_then(|()| {
+        if tmp.join("SKILL.md").is_file() {
+            Ok(())
+        } else {
+            Err(SkillError::new(
+                "E_IMPORT_NOT_FOUND",
+                "archive has no SKILL.md at its root",
+            ))
+        }
+    });
+    if let Err(e) = result {
+        let _ = fs::remove_dir_all(&tmp);
+        return Err(e);
+    }
+    install(&tmp, dir)
 }
 
 #[cfg(test)]

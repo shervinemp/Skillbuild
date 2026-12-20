@@ -340,8 +340,10 @@ imports:
   `/.well-known/agent-skills/index.json` (the agentskills.io distribution
   draft). The index names each artifact's URL and SHA-256 digest; the digest is
   the immutable pin (lockfile `commit`), verified before anything is cached.
-  Only `type: skill-md` artifacts are supported today; archives are
-  `E_REF_UNSUPPORTED` until safe extraction lands. Add `@sha:<hex>` to pin a
+  Both `type: skill-md` and `type: archive` artifacts work: zip and tar.gz
+  archives are extracted with bounded size (512 files / 16 MiB), rejecting
+  path traversal, backslash tricks, symlinks, and non-regular entries; the
+  archive must contain `SKILL.md` at its root. Add `@sha:<hex>` to pin a
   digest in the ref itself, like a git commit.
 - Every import names its own source: there is no ambient registry, so several
   repositories are just several refs, and switching one is editing its `ref`

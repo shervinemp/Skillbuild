@@ -737,4 +737,4 @@ release and is renumbered 1.0. From the last draft:
 - Ecosystem status claims from the source design document were not independently verified (community servers, RFC numbers), except SEP-2640, now confirmed as the official MCP Skills Extension (`io.modelcontextprotocol/skills`) serving skills as resources; `serve` implements both the extension and the tools surface. Re-check the rest before relying on them.
 - The `pattern` regex dialect and the reference compiler's Rust regex subset diverge from full ECMA-262.
 - Deeper lint detectors (tool conflicts, severity inversion) and a signing CLI remain unimplemented.
-- `.well-known/agent-skills` support follows the 0.2.0 draft index (the agentskills.io distribution proposal); field names may move before it is final, and archive artifacts are not supported yet.
+- `.well-known/agent-skills` support follows the 0.2.0 draft index (the agentskills.io distribution proposal); field names may move before it is final.

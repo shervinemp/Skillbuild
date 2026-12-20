@@ -20,6 +20,11 @@ fn write(path: &Path, content: &str) {
     fs::write(path, content).unwrap();
 }
 
+fn write_bytes(path: &Path, bytes: &[u8]) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, bytes).unwrap();
+}
+
 fn digest(bytes: &[u8]) -> String {
     format!(
         "sha256:{}",
@@ -138,13 +143,120 @@ fn wellknown_resolves_pins_and_caches() {
     let _ = fs::remove_dir_all(&base);
 }
 
+/// Publish arbitrary artifact bytes as one skill.
+fn publish_artifact(remotes: &Path, name: &str, rel: &str, bytes: &[u8], kind: &str) {
+    let host_root = remotes.join("example.com");
+    write_bytes(&host_root.join(rel), bytes);
+    let index = json!({
+        "$schema": "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
+        "skills": [{
+            "name": name,
+            "type": kind,
+            "description": "published",
+            "url": format!("/{rel}"),
+            "digest": digest(bytes),
+        }]
+    });
+    write(
+        &host_root.join(".well-known/agent-skills/index.json"),
+        &index.to_string(),
+    );
+}
+
+fn zip_bytes(files: &[(&str, &[u8])]) -> Vec<u8> {
+    use std::io::Write;
+    let mut buffer = std::io::Cursor::new(Vec::new());
+    {
+        let mut writer = zip::ZipWriter::new(&mut buffer);
+        let options = zip::write::SimpleFileOptions::default();
+        for (name, content) in files {
+            writer.start_file(*name, options).unwrap();
+            writer.write_all(content).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+    buffer.into_inner()
+}
+
+fn tar_gz_bytes(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    let mut builder = tar::Builder::new(encoder);
+    for (name, content) in files {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(content.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        builder.append_data(&mut header, name, *content).unwrap();
+    }
+    builder.into_inner().unwrap().finish().unwrap()
+}
+
+fn assert_archive_resolves(tag: &str, archive: Vec<u8>) {
+    let base = temp_dir(tag);
+    let remotes = base.join("remotes");
+    publish_artifact(
+        &remotes,
+        "greet",
+        ".well-known/agent-skills/greet.zip",
+        &archive,
+        "archive",
+    );
+    let (skill, options) = importer(&base);
+    let lock = lock_workspace(&options.workspace_root, &options).unwrap();
+    assert_eq!(lock.sources.len(), 1, "{lock:?}");
+    lockfile::save(&options.workspace_root.join("skillbuild.lock.json"), &lock).unwrap();
+    let mut locked = options.clone();
+    locked.lockfile = lockfile::load(&options.workspace_root.join("skillbuild.lock.json")).unwrap();
+    let compiled = compile_skill(&skill, json!({}), &ctx(), &locked).unwrap();
+    assert!(
+        compiled.markdown.contains("Archive guidance"),
+        "{compiled:?}"
+    );
+    let _ = fs::remove_dir_all(&base);
+}
+
 #[test]
-fn wellknown_archive_artifacts_are_rejected_for_now() {
-    let base = temp_dir("archive");
-    publish(&base.join("remotes"), "greet", "zipped", "archive");
+fn wellknown_zip_archives_extract() {
+    let archive = zip_bytes(&[
+        (
+            "SKILL.md",
+            b"---\nname: greet\ndescription: zip\n---\nArchive guidance\n",
+        ),
+        ("scripts/run.sh", b"echo hi\n"),
+    ]);
+    assert_archive_resolves("zip", archive);
+}
+
+#[test]
+fn wellknown_tar_gz_archives_extract() {
+    let archive = tar_gz_bytes(&[
+        (
+            "SKILL.md",
+            b"---\nname: greet\ndescription: tar\n---\nArchive guidance\n",
+        ),
+        ("references/rules.md", b"rules\n"),
+    ]);
+    assert_archive_resolves("targz", archive);
+}
+
+#[test]
+fn wellknown_archive_traversal_is_rejected() {
+    let base = temp_dir("traversal");
+    let remotes = base.join("remotes");
+    let archive = zip_bytes(&[
+        ("SKILL.md", b"---\nname: greet\ndescription: zip\n---\nok\n"),
+        ("../evil.md", b"escape\n"),
+    ]);
+    publish_artifact(
+        &remotes,
+        "greet",
+        ".well-known/agent-skills/greet.zip",
+        &archive,
+        "archive",
+    );
     let (skill, options) = importer(&base);
     let err = compile_skill(&skill, json!({}), &ctx(), &options).unwrap_err();
-    assert_eq!(err.code, "E_REF_UNSUPPORTED");
+    assert_eq!(err.code, "E_PATH_ESCAPE");
     let _ = fs::remove_dir_all(&base);
 }
 
