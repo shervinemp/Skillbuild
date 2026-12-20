@@ -216,3 +216,67 @@ fn frozen_lockfile_pins_through_new_tags() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn offline_build_uses_only_the_cache() {
+    if !have_git() {
+        eprintln!("git not available; skipping");
+        return;
+    }
+    let base = temp_dir("offline");
+    let ws = base.join("workspace");
+    let remotes = base.join("remotes");
+    let repo = remotes.join("github.com").join("acme").join("skills");
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.email", "t@example.com"]);
+    git(&repo, &["config", "user.name", "t"]);
+    write(
+        &repo.join("tools").join("greet").join("SKILL.md"),
+        "---\nname: greet\ndescription: v1\n---\nHello v1\n",
+    );
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "v1"]);
+    git(&repo, &["tag", "v1.0.0"]);
+
+    let skill = ws.join("root");
+    write(
+        &skill.join("SKILL.md"),
+        "---\nname: root\ndescription: t\n---\nfallback\n",
+    );
+    write(
+        &skill.join("skillbuild.yaml"),
+        "name: root\ndescription: t\nversion: \"1.0.0\"\nformat: \"1.0\"\nimports:\n  greet:\n    ref: \"git:github.com/acme/skills//tools/greet@^1.0.0\"\n    mode: inline\n",
+    );
+    write(&skill.join("SKILL.tmpl.md"), "{% include \"greet\" %}\n");
+
+    let git_base = format!(
+        "file:///{}",
+        remotes.display().to_string().replace('\\', "/")
+    );
+    let mut options = CompileOptions::new(ws.clone());
+    options.git_base = Some(git_base);
+    let lock = lock_workspace(&ws, &options).unwrap();
+    lockfile::save(&ws.join("skillbuild.lock.json"), &lock).unwrap();
+
+    let mut offline = options.clone();
+    offline.lockfile = lockfile::load(&ws.join("skillbuild.lock.json")).unwrap();
+    offline.offline = true;
+    let compiled =
+        compile_skill(&skill, json!({}), &json!({ "ctxVersion": "1.0" }), &offline).unwrap();
+    assert!(compiled.markdown.contains("Hello v1"));
+
+    // The remote is gone: success proves no fetch happened.
+    fs::remove_dir_all(&remotes).unwrap();
+    let compiled =
+        compile_skill(&skill, json!({}), &json!({ "ctxVersion": "1.0" }), &offline).unwrap();
+    assert!(compiled.markdown.contains("Hello v1"));
+
+    // Without the cache, offline resolution must fail instead of fetching.
+    fs::remove_dir_all(ws.join(".skillbuild-cache")).unwrap();
+    let err =
+        compile_skill(&skill, json!({}), &json!({ "ctxVersion": "1.0" }), &offline).unwrap_err();
+    assert_eq!(err.code, "E_OFFLINE");
+
+    let _ = fs::remove_dir_all(&base);
+}

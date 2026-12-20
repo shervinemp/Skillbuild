@@ -28,6 +28,9 @@ pub struct CompileOptions {
     /// Require every import to resolve from the lockfile; a missing entry is
     /// `E_LOCKFILE_OUTDATED` instead of a fresh resolution.
     pub frozen: bool,
+    /// Never touch the network: resolve from the lockfile and the cache only.
+    /// A git source missing from the cache is `E_OFFLINE`.
+    pub offline: bool,
     /// Inline every import so the output is self-contained. Unverified imports
     /// are still downgraded to lazy by the trust rules.
     pub bundle: bool,
@@ -43,6 +46,7 @@ impl CompileOptions {
             workspace_root,
             lockfile: None,
             frozen: false,
+            offline: false,
             bundle: false,
             strict_trust: false,
             max_depth: 3,
@@ -231,11 +235,23 @@ fn ensure_repo_cache(git: &GitRef, options: &CompileOptions) -> Result<PathBuf> 
     let cache = repo_cache_dir(&options.workspace_root, git);
     let url = remote_url(git, options.git_base.as_deref());
     if cache.join("HEAD").exists() {
-        run_git(
-            Some(&cache),
-            &["fetch", "--quiet", "--tags", "--prune", "origin"],
-        )?;
+        // Offline builds must not fetch: the pinned commit is already local.
+        if !options.offline {
+            run_git(
+                Some(&cache),
+                &["fetch", "--quiet", "--tags", "--prune", "origin"],
+            )?;
+        }
     } else {
+        if options.offline {
+            return Err(SkillError::new(
+                "E_OFFLINE",
+                format!(
+                    "{}/{}: not in the cache and --offline forbids fetching",
+                    git.host, git.repo
+                ),
+            ));
+        }
         if let Some(parent) = cache.parent() {
             fs::create_dir_all(parent)?;
         }

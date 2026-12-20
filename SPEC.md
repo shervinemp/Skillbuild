@@ -551,7 +551,7 @@ and `skillbuild.keys.json` (`{"keys": {"<keyId>": "<base64 public key>"}}`).
 
 | Command | Behavior |
 |---|---|
-| `skillbuild build` | Compile every skill; write `<out>/<skill>/SKILL.md` and `provenance.json` (default out is `dist`). The written artifact is the complete skill: source frontmatter verbatim plus the compiled body, so it is itself a valid v1 `SKILL.md`. `--frozen` requires every import to resolve from the lockfile; `--bundle` inlines every verified import into one self-contained artifact; `--out` selects the artifact directory. |
+| `skillbuild build` | Compile every skill; write `<out>/<skill>/SKILL.md` and `provenance.json` (default out is `dist`). The written artifact is the complete skill: source frontmatter verbatim plus the compiled body, so it is itself a valid v1 `SKILL.md`. `--frozen` (alias `--locked`) requires every import to resolve from the lockfile; `--offline` forbids all network access and resolves from the lockfile and cache only (`E_OFFLINE` on a cache miss); `--bundle` inlines every verified import into one self-contained artifact; `--out` selects the artifact directory. |
 | `skillbuild build --check` | Compile in memory and byte-compare with committed artifacts; drift is `E_BUILD_DRIFT`. Writes nothing. |
 | `skillbuild wrap <dir> --import <alias>` | Authoring-time flattening (Section 9.1.1): print the merged params schema and the binding block to paste into the manifest. Supports `--include`, `--exclude`, `--rename child=parent`, `--root`. Warns (`W_PARAM_SHADOW`) when a wrapper param overrides an import param of the same name with a different schema. |
 | `skillbuild ci` | One-command pipeline: frozen lockfile resolution (Section 9.5) -> `verify` -> `build --check` from the lockfile. A missing artifact is `E_BUILD_DRIFT`, not a silent skip. |
@@ -685,6 +685,7 @@ interface carries no params or session ctx, by SEP-2640's design.
 | `E_REF_UNSUPPORTED` | scheme not supported by this resolver | yes |
 | `E_VERSION_PIN_MISMATCH` | `load_skill` pin differs from the resolved version | yes |
 | `E_SKILL_AMBIGUOUS` | one skill name resolves to different sources | yes |
+| `E_OFFLINE` | `--offline` and a source is not in the cache | yes |
 | `E_TOOL_UNKNOWN` | unknown MCP tool name | yes |
 | `E_RESOURCE_NOT_FOUND` | unknown MCP resource or directory URI (SEP-2640 layer) | yes |
 | `E_BUILD_DRIFT` | committed artifact missing or differs from recompiled output | yes |

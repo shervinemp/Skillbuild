@@ -83,7 +83,8 @@ COMMANDS
 
 COMMON OPTIONS
   --check              Compare instead of writing (build, lock)
-  --frozen             Resolve only from the lockfile (build)
+  --frozen, --locked   Resolve only from the lockfile (build, ci)
+  --offline            Never touch the network; use the lockfile and cache only
   --bundle             Inline every import into a self-contained artifact (build, ci)
   --out <dir>          Artifact directory, relative to root (build, ci; default: dist)
   --strict             Non-zero exit when lint finds warnings
@@ -115,11 +116,12 @@ EXAMPLES
         }
         "build" => {
             "\
-skillbuild build [root] [--skill <name>] [--params key=value] [--check] [--frozen] [--bundle] [--out <dir>] [--ctx <file>]
+skillbuild build [root] [--skill <name>] [--params key=value] [--check] [--frozen|--locked] [--offline] [--bundle] [--out <dir>] [--ctx <file>]
 
 Compile matching skills into <root>/dist/<name>/SKILL.md plus provenance.json.
 With --check, compare against committed artifacts and fail on drift.
-With --frozen, every import must resolve from the lockfile.
+With --frozen (alias --locked), every import must resolve from the lockfile.
+With --offline, never touch the network: the lockfile and cache must suffice.
 With --bundle, every verified import is inlined into one self-contained skill.
 With --out, write to another directory (e.g. .opencode/skills for OpenCode).
 
@@ -156,7 +158,7 @@ Check lockfile digests and Ed25519 signatures of every pinned source."
         }
         "ci" => {
             "\
-skillbuild ci [root] [--skill <name>] [--params key=value] [--bundle] [--out <dir>] [--ctx <file>]
+skillbuild ci [root] [--skill <name>] [--params key=value] [--bundle] [--out <dir>] [--offline] [--ctx <file>]
 
 Run the full pipeline: frozen lockfile resolution, verify, then build --check
 for committed artifacts. Fails when an artifact is missing (run
@@ -191,6 +193,7 @@ struct CommonArgs {
     params: Map<String, Value>,
     check: bool,
     frozen: bool,
+    offline: bool,
     bundle: bool,
     strict: bool,
     out: PathBuf,
@@ -204,6 +207,7 @@ fn parse_common(args: &[String]) -> Result<CommonArgs> {
         params: Map::new(),
         check: false,
         frozen: false,
+        offline: false,
         bundle: false,
         strict: false,
         out: PathBuf::from("dist"),
@@ -214,7 +218,8 @@ fn parse_common(args: &[String]) -> Result<CommonArgs> {
     while i < args.len() {
         match args[i].as_str() {
             "--check" => out.check = true,
-            "--frozen" => out.frozen = true,
+            "--frozen" | "--locked" => out.frozen = true,
+            "--offline" => out.offline = true,
             "--bundle" => out.bundle = true,
             "--strict" => out.strict = true,
             "--out" => {
@@ -431,6 +436,7 @@ fn cmd_build(args: &[String]) -> Result<()> {
     let mut options = CompileOptions::new(common.root.clone());
     options.lockfile = load_lockfile(&common.root.join("skillbuild.lock.json"))?;
     options.frozen = common.frozen;
+    options.offline = common.offline;
     options.bundle = common.bundle;
     if common.frozen && options.lockfile.is_none() {
         return Err(SkillError::new(
@@ -503,7 +509,8 @@ fn cmd_lock(args: &[String]) -> Result<()> {
     let common = parse_common(args)?;
     let lock_path = common.root.join("skillbuild.lock.json");
     let existing = load_lockfile(&lock_path)?.unwrap_or_default();
-    let options = CompileOptions::new(common.root.clone());
+    let mut options = CompileOptions::new(common.root.clone());
+    options.offline = common.offline;
     let lockfile = lock_workspace(&common.root, &options)?;
     if common.check {
         if existing.lockfile_version != lockfile.lockfile_version
@@ -521,7 +528,8 @@ fn cmd_lock(args: &[String]) -> Result<()> {
 
 fn cmd_lint(args: &[String]) -> Result<()> {
     let common = parse_common(args)?;
-    let options = CompileOptions::new(common.root.clone());
+    let mut options = CompileOptions::new(common.root.clone());
+    options.offline = common.offline;
     let warnings = skillbuild::lint::lint_workspace(&common.root, &options)?;
     for warning in &warnings {
         println!("{warning}");
@@ -536,6 +544,7 @@ fn cmd_lint(args: &[String]) -> Result<()> {
 fn cmd_graph(args: &[String]) -> Result<()> {
     let common = parse_common(args)?;
     let mut options = CompileOptions::new(common.root.clone());
+    options.offline = common.offline;
     options.lockfile = load_lockfile(&common.root.join("skillbuild.lock.json"))?;
     let requirements = skillbuild::graph::graph_workspace(&common.root, &options)?;
 
@@ -587,6 +596,7 @@ fn do_verify(common: &CommonArgs) -> Result<()> {
     // Resolve from the lockfile: verification checks the pinned commit, not
     // whatever the range resolves to today.
     options.lockfile = Some(lock.clone());
+    options.offline = common.offline;
     let keys = skillbuild::signature::load_keys(&common.root)?;
     let mut verified = 0;
     let mut unsigned = 0;
@@ -654,6 +664,7 @@ fn cmd_ci(args: &[String]) -> Result<()> {
     let mut frozen = CompileOptions::new(common.root.clone());
     frozen.lockfile = Some(lockfile.clone());
     frozen.frozen = true;
+    frozen.offline = common.offline;
     lock_workspace(&common.root, &frozen)?;
 
     // 2. Digests and signatures.
@@ -662,6 +673,7 @@ fn cmd_ci(args: &[String]) -> Result<()> {
     // 3. Committed build artifacts must match a compile from the lockfile.
     let mut build_options = CompileOptions::new(common.root.clone());
     build_options.lockfile = Some(lockfile);
+    build_options.offline = common.offline;
     build_options.bundle = common.bundle;
     let host_ctx = match &common.ctx {
         Some(path) => serde_json::from_str(&fs::read_to_string(path)?)?,

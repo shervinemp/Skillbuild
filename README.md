@@ -138,7 +138,7 @@ skillbuild serve  examples                                  # MCP stdio server (
 ```
 
 Options: `--check`, `--params key=value` (repeatable), `--skill name`, `--ctx file.json`,
-`--out dir`, `--strict`, `--help`, `--version`.
+`--out dir`, `--strict`, `--offline`, `--locked` (alias of `--frozen`), `--help`, `--version`.
 
 Implemented: manifest loading, params defaults/validation, ctx defaults and
 negotiation, `path:` imports (inline/lazy, DAG cycle and depth checks, trust

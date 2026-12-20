@@ -436,6 +436,7 @@ Workflow:
 | `skillbuild lock --check` | CI: fail if a fresh resolve would change the lockfile |
 | `skillbuild verify` | Re-check directory digests and signatures at the pinned commits |
 | `skillbuild build --frozen` | Compile only from the lockfile; fail if an import is missing or unsatisfied |
+| `skillbuild build --offline` | No network at all: resolve from the lockfile and cache, `E_OFFLINE` on a miss |
 | `skillbuild build --out <dir>` | Write artifacts elsewhere (e.g. `.opencode/skills`); `--check` and `ci` honor it |
 | `skillbuild ci` | Frozen resolution + verify + `build --check` |
 
@@ -453,6 +454,10 @@ importers are intersected; if they cannot agree you get
 `E_IMPORT_VERSION_CONFLICT`. `path:` imports are locked too, by digest.
 `skillbuild graph` shows the reverse view - which skills require which locked
 sources - and lists locked entries nothing references any more.
+
+Cargo terminology: `--frozen` here is Cargo's `--locked` (the lockfile is
+authoritative). Add `--offline` to also forbid network access - together they
+match Cargo's `--frozen`.
 
 ## 12. Trust, integrity, and signatures
 
@@ -752,6 +757,7 @@ Follow these steps for each failing test:
 | `E_INTEGRITY_MISMATCH` | imported content changed | re-lock after reviewing the change |
 | `E_VERSION_PIN_MISMATCH` | `load_skill(version=...)` differs from resolved | omit the pin or match it |
 | `E_SKILL_AMBIGUOUS` | one name resolves to different sources | rename one skill, or load the parent first to disambiguate |
+| `E_OFFLINE` | `--offline` and the source is not cached | run once online, or drop `--offline` |
 | `E_TEMPLATE_SYNTAX` | malformed tag / expression | check quotes and `{% endif %}` balance |
 | `E_TEMPLATE_NONSCALAR_INTERP` | `{{ params.array }}` | use `join(...)` |
 | `E_TEMPLATE_NULL_INTERP` | `{{ params.missing }}` | use `default(...)` |

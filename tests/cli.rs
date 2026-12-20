@@ -168,3 +168,26 @@ fn ci_fails_when_an_artifact_is_missing() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn locked_is_an_alias_for_frozen() {
+    let dir = temp_dir("locked");
+    let target = dir.join("demo");
+    let path = target.to_str().unwrap();
+    assert!(run_cli(&["init", path]).status.success());
+
+    // Without a lockfile, --locked is a hard error like --frozen.
+    let out = run_cli(&["build", path, "--locked"]);
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("E_LOCKFILE_INVALID"));
+
+    assert!(run_cli(&["lock", path]).status.success());
+    let out = run_cli(&["build", path, "--locked"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}
