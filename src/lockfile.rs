@@ -31,6 +31,18 @@ pub fn load(path: &Path) -> Result<Option<Lockfile>> {
     let text = fs::read_to_string(path)?;
     let lockfile: Lockfile = serde_json::from_str(&text)
         .map_err(|e| SkillError::new("E_LOCKFILE_INVALID", e.to_string()))?;
+    // A v1 lockfile is keyed by range string, not source identity: treating it
+    // as v2 would silently resolve the wrong things.
+    if lockfile.lockfile_version != 2 {
+        return Err(SkillError::new(
+            "E_LOCKFILE_INVALID",
+            format!(
+                "{}: unsupported lockfileVersion {} (expected 2); regenerate with skillbuild lock",
+                path.display(),
+                lockfile.lockfile_version
+            ),
+        ));
+    }
     Ok(Some(lockfile))
 }
 

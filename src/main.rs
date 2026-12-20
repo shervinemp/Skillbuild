@@ -579,7 +579,7 @@ fn cmd_graph(args: &[String]) -> Result<()> {
             );
         }
     }
-    if requirements.is_empty() {
+    if grouped.is_empty() {
         println!("no imports");
     }
     if let Some(lock) = &options.lockfile {

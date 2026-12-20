@@ -1,9 +1,10 @@
 //! Deterministic compiler pipeline (spec Sections 1-9).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -219,6 +220,41 @@ fn run_git_text(dir: Option<&Path>, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&run_git(dir, args)?).into_owned())
 }
 
+/// Process-unique staging path, so concurrent compiles never share a tmp dir.
+pub(crate) fn staging_path(parent: &Path) -> PathBuf {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    parent.join(format!(
+        ".tmp-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    ))
+}
+
+/// A file path from a git tree, safe to join under the checkout directory.
+/// Crafted trees can contain `..` or absolute entries; git itself refuses to
+/// check them out, and we must too.
+fn safe_checkout_path(path: &Path) -> Result<PathBuf> {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::Normal(part) => out.push(part),
+            _ => {
+                return Err(SkillError::new(
+                    "E_PATH_ESCAPE",
+                    format!("imported file escapes the checkout: {}", path.display()),
+                ))
+            }
+        }
+    }
+    if out.as_os_str().is_empty() {
+        return Err(SkillError::new(
+            "E_PATH_ESCAPE",
+            "imported file has an empty path",
+        ));
+    }
+    Ok(out)
+}
+
 fn repo_cache_dir(root: &Path, git: &GitRef) -> PathBuf {
     let mut path = root.join(".skillbuild-cache").join("git").join(&git.host);
     for segment in git.repo.split('/') {
@@ -424,7 +460,7 @@ fn checkout_skill(cache: &Path, commit: &str, skill_path: &str, root: &Path) -> 
     };
     let parent = target.parent().unwrap_or(root);
     fs::create_dir_all(parent)?;
-    let tmp = parent.join(format!(".tmp-{}", std::process::id()));
+    let tmp = staging_path(parent);
     if tmp.exists() {
         fs::remove_dir_all(&tmp)?;
     }
@@ -440,6 +476,7 @@ fn checkout_skill(cache: &Path, commit: &str, skill_path: &str, root: &Path) -> 
             ));
         }
         let relative = file.strip_prefix(&prefix).unwrap_or(file);
+        let relative = safe_checkout_path(Path::new(relative))?;
         let dest = tmp.join(relative);
         if let Some(dir) = dest.parent() {
             fs::create_dir_all(dir)?;
@@ -566,27 +603,288 @@ fn trust_for_source(source: &ResolvedSource, options: &CompileOptions) -> Result
     Ok("unverified".to_string())
 }
 
+/// Canonical source identity without resolving (no fetch, no checkout).
+fn source_identity(reference: &str, declaring: &Path, options: &CompileOptions) -> Result<String> {
+    if let Some(rel) = reference.strip_prefix("path:") {
+        let root = options.workspace_root.canonicalize().map_err(|e| {
+            SkillError::new(
+                "E_FS_ERROR",
+                format!("{}: {e}", options.workspace_root.display()),
+            )
+        })?;
+        let joined = declaring.join(rel.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let canonical = joined.canonicalize().map_err(|e| {
+            SkillError::new("E_IMPORT_NOT_FOUND", format!("{}: {e}", joined.display()))
+        })?;
+        if !canonical.starts_with(&root) {
+            return Err(SkillError::new(
+                "E_PATH_ESCAPE",
+                format!(
+                    "{} escapes the workspace root {}",
+                    canonical.display(),
+                    root.display()
+                ),
+            ));
+        }
+        return Ok(format!("path:{}", relative_identity(&canonical, &root)));
+    }
+    if reference.starts_with("git:") {
+        let git = parse_git_ref(reference)?;
+        return Ok(format!("git:{}/{}//{}", git.host, git.repo, git.skill_path));
+    }
+    if reference.starts_with("wellknown:") {
+        return Ok(crate::wellknown::parse(reference)?.identity());
+    }
+    Err(SkillError::new(
+        "E_REF_UNSUPPORTED",
+        format!("unsupported reference: {reference}"),
+    ))
+}
+
+fn conflict(identity: &str, detail: String) -> SkillError {
+    SkillError::new("E_IMPORT_VERSION_CONFLICT", format!("{identity}: {detail}"))
+}
+
+fn tag_commit(cache: &Path, tag: &str) -> Result<String> {
+    let out = run_git_text(
+        Some(cache),
+        &["rev-parse", "--verify", &format!("{tag}^{{commit}}")],
+    )?;
+    Ok(out.trim().to_string())
+}
+
+/// Resolve every declaration of one source jointly: one version per source,
+/// satisfying the intersection of all ranges (npm-style), or a conflict.
+fn resolve_git_specs(cache: &Path, specs: &[String]) -> Result<(Option<String>, String)> {
+    let mut pinned: Option<String> = None;
+    let mut ranges: Vec<&str> = Vec::new();
+    for spec in specs {
+        let commit = if let Some(branch) = spec.strip_prefix("branch:") {
+            let mut found = None;
+            for candidate in [
+                format!("refs/heads/{branch}"),
+                format!("refs/remotes/origin/{branch}"),
+            ] {
+                let verify = format!("{candidate}^{{commit}}");
+                if let Ok(out) = run_git_text(Some(cache), &["rev-parse", "--verify", &verify]) {
+                    found = Some(out.trim().to_string());
+                    break;
+                }
+            }
+            Some(found.ok_or_else(|| {
+                SkillError::new("E_IMPORT_NOT_FOUND", format!("branch {branch:?} not found"))
+            })?)
+        } else {
+            let sha = spec.strip_prefix("sha:").unwrap_or(spec);
+            if (7..=40).contains(&sha.len()) && sha.chars().all(|c| c.is_ascii_hexdigit()) {
+                let out = run_git_text(
+                    Some(cache),
+                    &["rev-parse", "--verify", &format!("{sha}^{{commit}}")],
+                )?;
+                Some(out.trim().to_string())
+            } else {
+                ranges.push(spec);
+                None
+            }
+        };
+        if let Some(commit) = commit {
+            match &pinned {
+                Some(previous) if previous != &commit => {
+                    return Err(conflict(
+                        "imports",
+                        format!("pinned to two different commits: {previous} and {commit}"),
+                    ))
+                }
+                Some(_) => {}
+                None => pinned = Some(commit),
+            }
+        }
+    }
+
+    let tags = run_git_text(Some(cache), &["tag", "-l"])?;
+    let tags: Vec<&str> = tags
+        .lines()
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .collect();
+
+    if let Some(commit) = pinned {
+        // The pinned commit must carry a version tag every range accepts.
+        let mut best: Option<(u64, u64, u64)> = None;
+        for tag in &tags {
+            if let Some(version) = parse_semver_tag(tag) {
+                if tag_commit(cache, tag)? == commit && best.map(|b| version > b).unwrap_or(true) {
+                    best = Some(version);
+                }
+            }
+        }
+        if ranges.is_empty() {
+            return Ok((
+                best.map(|(major, minor, patch)| format!("{major}.{minor}.{patch}")),
+                commit,
+            ));
+        }
+        let Some(version) = best else {
+            return Err(conflict(
+                "imports",
+                format!("pinned commit {commit} has no version tag for {ranges:?}"),
+            ));
+        };
+        if let Some(range) = ranges.iter().find(|range| !satisfies(version, range)) {
+            return Err(conflict(
+                "imports",
+                format!(
+                    "pinned {}.{}.{} does not satisfy {range}",
+                    version.0, version.1, version.2
+                ),
+            ));
+        }
+        return Ok((
+            Some(format!("{}.{}.{}", version.0, version.1, version.2)),
+            commit,
+        ));
+    }
+
+    let mut best: Option<((u64, u64, u64), &str)> = None;
+    for tag in &tags {
+        let Some(version) = parse_semver_tag(tag) else {
+            continue;
+        };
+        if ranges.iter().all(|range| satisfies(version, range))
+            && best.map(|(b, _)| version > b).unwrap_or(true)
+        {
+            best = Some((version, tag));
+        }
+    }
+    let Some((version, tag)) = best else {
+        return Err(conflict(
+            "imports",
+            format!("no tag satisfies all of {ranges:?}"),
+        ));
+    };
+    Ok((
+        Some(format!("{}.{}.{}", version.0, version.1, version.2)),
+        tag_commit(cache, tag)?,
+    ))
+}
+
+/// Resolve one source for all of its declarations.
+fn resolve_declarations(
+    identity: &str,
+    declarations: &[(PathBuf, String)],
+    options: &CompileOptions,
+) -> Result<ResolvedSource> {
+    // The common case is one declaration: keep the exact per-import behavior.
+    if let [(declaring, reference)] = declarations {
+        return resolve_import(reference, declaring, options);
+    }
+    if identity.starts_with("git:") {
+        let parsed: Vec<GitRef> = declarations
+            .iter()
+            .map(|(_, reference)| parse_git_ref(reference))
+            .collect::<Result<_>>()?;
+        let first = &parsed[0];
+        let cache = ensure_repo_cache(first, options)?;
+        let locked = options
+            .lockfile
+            .as_ref()
+            .and_then(|lock| lock.sources.get(identity));
+        let (version, commit) = match locked {
+            Some(entry) => {
+                let commit = entry.commit.clone().ok_or_else(|| {
+                    SkillError::new(
+                        "E_LOCKFILE_OUTDATED",
+                        format!("{identity}: locked entry has no commit"),
+                    )
+                })?;
+                let verify = format!("{commit}^{{commit}}");
+                if run_git_text(Some(&cache), &["rev-parse", "--verify", &verify]).is_err() {
+                    return Err(SkillError::new(
+                        "E_LOCKFILE_OUTDATED",
+                        format!("{identity}: locked commit {commit} is not available"),
+                    ));
+                }
+                for git in &parsed {
+                    check_locked_ref(&git.ref_spec, entry.version.as_deref(), &commit, identity)?;
+                }
+                (entry.version.clone(), commit)
+            }
+            None if options.frozen => {
+                return Err(SkillError::new(
+                    "E_LOCKFILE_OUTDATED",
+                    format!("{identity}: not in the lockfile"),
+                ))
+            }
+            None => resolve_git_specs(
+                &cache,
+                &parsed
+                    .iter()
+                    .map(|git| git.ref_spec.clone())
+                    .collect::<Vec<_>>(),
+            )?,
+        };
+        let dir = checkout_skill(&cache, &commit, &first.skill_path, &options.workspace_root)?;
+        return Ok(ResolvedSource {
+            dir,
+            identity: identity.to_string(),
+            commit: Some(commit),
+            version,
+        });
+    }
+
+    // path/wellknown: one identity means one directory; only an explicit
+    // digest pin can disagree.
+    let mut resolved: Option<ResolvedSource> = None;
+    for (declaring, reference) in declarations {
+        let source = resolve_import(reference, declaring, options)?;
+        if let Some(previous) = &resolved {
+            if previous.commit != source.commit {
+                return Err(conflict(
+                    identity,
+                    "importers pin different digests".to_string(),
+                ));
+            }
+        }
+        resolved = Some(source);
+    }
+    resolved.ok_or_else(|| {
+        SkillError::new(
+            "E_SKILL_NOT_FOUND",
+            format!("empty declaration group {identity}"),
+        )
+    })
+}
+
 /// Resolve every import in the workspace and produce a fresh lockfile.
 pub fn lock_workspace(root: &Path, options: &CompileOptions) -> Result<Lockfile> {
-    let mut sources = std::collections::BTreeMap::new();
+    // Group first: all declarations of one source resolve together.
+    let mut groups: BTreeMap<String, Vec<(PathBuf, String)>> = BTreeMap::new();
     for dir in discover_skills(root)? {
         let skill = load_skill(&dir)?;
         for import in skill.imports.values() {
-            let source = resolve_import(&import.reference, &dir, options)?;
-            let integrity = dir_digest(&source.dir)?;
-            let version = source
-                .version
-                .clone()
-                .or_else(|| load_skill(&source.dir).ok().map(|child| child.version));
-            sources.insert(
-                source.identity,
-                LockedSource {
-                    version,
-                    commit: source.commit,
-                    integrity,
-                },
-            );
+            let identity = source_identity(&import.reference, &dir, options)?;
+            groups
+                .entry(identity)
+                .or_default()
+                .push((dir.clone(), import.reference.clone()));
         }
+    }
+    let mut sources = BTreeMap::new();
+    for (identity, declarations) in groups {
+        let source = resolve_declarations(&identity, &declarations, options)?;
+        let integrity = dir_digest(&source.dir)?;
+        let version = source
+            .version
+            .clone()
+            .or_else(|| load_skill(&source.dir).ok().map(|child| child.version));
+        sources.insert(
+            identity,
+            LockedSource {
+                version,
+                commit: source.commit,
+                integrity,
+            },
+        );
     }
     Ok(Lockfile {
         lockfile_version: 2,
@@ -703,12 +1001,32 @@ pub fn compile_skill(
 /// model-facing tool output stays body-only in [`Compiled::markdown`].
 pub fn artifact(skill_dir: &Path, compiled: &Compiled) -> Result<String> {
     let skill = load_skill(skill_dir)?;
-    if skill.frontmatter.trim().is_empty() {
-        return Ok(compiled.markdown.clone());
+    let mut frontmatter = skill.frontmatter.trim_end().to_string();
+    let parsed = if frontmatter.is_empty() {
+        Value::Object(Map::new())
+    } else {
+        crate::manifest::yaml_json(&frontmatter)?
+    };
+    // An artifact is a v1 skill file, so the required fields must be present
+    // even when the source frontmatter omitted them.
+    let mut missing = Vec::new();
+    if parsed.get("name").and_then(Value::as_str).is_none() {
+        missing.push(format!("name: {}", skill.name));
+    }
+    if parsed.get("description").and_then(Value::as_str).is_none() {
+        let description = serde_yaml_ng::to_string(&skill.description)
+            .map_err(|e| SkillError::new("E_MANIFEST_INVALID", e.to_string()))?;
+        missing.push(format!("description: {}", description.trim_end()));
+    }
+    for line in missing {
+        if !frontmatter.is_empty() {
+            frontmatter.push('\n');
+        }
+        frontmatter.push_str(&line);
     }
     Ok(format!(
         "---\n{}\n---\n\n{}",
-        skill.frontmatter, compiled.markdown
+        frontmatter, compiled.markdown
     ))
 }
 

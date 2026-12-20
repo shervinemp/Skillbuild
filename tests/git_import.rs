@@ -280,3 +280,71 @@ fn offline_build_uses_only_the_cache() {
 
     let _ = fs::remove_dir_all(&base);
 }
+
+#[test]
+fn multiple_importers_intersect_ranges() {
+    if !have_git() {
+        eprintln!("git not available; skipping");
+        return;
+    }
+    let base = temp_dir("intersect");
+    let ws = base.join("workspace");
+    let remotes = base.join("remotes");
+    let repo = remotes.join("github.com").join("acme").join("skills");
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.email", "t@example.com"]);
+    git(&repo, &["config", "user.name", "t"]);
+
+    let greet = repo.join("tools").join("greet").join("SKILL.md");
+    write(
+        &greet,
+        "---\nname: greet\ndescription: v1\n---\nHello 1.0.1\n",
+    );
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "v1.0.1"]);
+    git(&repo, &["tag", "v1.0.1"]);
+    write(
+        &greet,
+        "---\nname: greet\ndescription: v2\n---\nHello 1.1.0\n",
+    );
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "v1.1.0"]);
+    git(&repo, &["tag", "v1.1.0"]);
+
+    let make_skill = |name: &str, range: &str| {
+        let skill = ws.join(name);
+        write(
+            &skill.join("SKILL.md"),
+            &format!("---\nname: {name}\ndescription: t\n---\nfallback\n"),
+        );
+        write(
+            &skill.join("skillbuild.yaml"),
+            &format!(
+                "name: {name}\ndescription: t\nversion: \"1.0.0\"\nformat: \"1.0\"\nimports:\n  greet:\n    ref: \"git:github.com/acme/skills//tools/greet@{range}\"\n    mode: inline\n"
+            ),
+        );
+        write(&skill.join("SKILL.tmpl.md"), "{% include \"greet\" %}\n");
+    };
+    make_skill("skill-a", "^1.0.0");
+    make_skill("skill-b", "~1.0.0");
+
+    let git_base = format!(
+        "file:///{}",
+        remotes.display().to_string().replace('\\', "/")
+    );
+    let mut options = CompileOptions::new(ws.clone());
+    options.git_base = Some(git_base);
+
+    // ^1.0.0 alone would pick 1.1.0, ~1.0.0 alone 1.0.1: the intersection is 1.0.1.
+    let lock = lock_workspace(&ws, &options).unwrap();
+    let key = "git:github.com/acme/skills//tools/greet";
+    assert_eq!(lock.sources[key].version.as_deref(), Some("1.0.1"));
+
+    // Disjoint ranges are a conflict, not a silent last-writer-wins.
+    make_skill("skill-b", "^2.0.0");
+    let err = lock_workspace(&ws, &options).unwrap_err();
+    assert_eq!(err.code, "E_IMPORT_VERSION_CONFLICT");
+
+    let _ = fs::remove_dir_all(&base);
+}

@@ -77,6 +77,19 @@ fn collect(dir: &Path, root: &Path, ignores: &[String], out: &mut Vec<Entry>) ->
         }
         if ft.is_symlink() {
             let target = fs::read_link(&path).map_err(|e| err("E_FS_ERROR", e.to_string()))?;
+            // Links are recorded, never followed - but a target escaping the
+            // root is rejected rather than blessed by the digest (Section 9.6).
+            let parent = path
+                .parent()
+                .unwrap_or(root)
+                .canonicalize()
+                .map_err(|e| err("E_FS_ERROR", e.to_string()))?;
+            if !normalize(&parent.join(&target)).starts_with(root) {
+                return Err(err(
+                    "E_PATH_ESCAPE",
+                    format!("symlink {rel} escapes the root: {}", target.display()),
+                ));
+            }
             out.push(Entry::Link {
                 rel,
                 target: nfc(&target.to_string_lossy()),
@@ -94,6 +107,21 @@ fn collect(dir: &Path, root: &Path, ignores: &[String], out: &mut Vec<Entry>) ->
         }
     }
     Ok(())
+}
+
+/// Lexical `..` folding, for checking a link target without following it.
+fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
 
 fn load_ignores(root: &Path) -> Vec<String> {
@@ -157,9 +185,12 @@ fn glob_match(pattern: &str, text: &str) -> bool {
 
 /// SHA-256 directory digest in SRI form (`sha256-<base64>`).
 pub fn dir_digest(root: &Path) -> Result<String> {
-    let ignores = load_ignores(root);
+    let root = root
+        .canonicalize()
+        .map_err(|e| err("E_FS_ERROR", format!("{}: {e}", root.display())))?;
+    let ignores = load_ignores(&root);
     let mut entries = Vec::new();
-    collect(root, root, &ignores, &mut entries)?;
+    collect(&root, &root, &ignores, &mut entries)?;
     entries.sort_by(|a, b| a.rel().as_bytes().cmp(b.rel().as_bytes()));
 
     let mut seen: HashMap<String, String> = HashMap::new();
@@ -255,4 +286,17 @@ mod tests {
         assert!(glob_match("references/*.md", "references/a.md"));
         assert!(!glob_match("*.md", "scripts/a.py"));
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn escaping_symlink_is_rejected() {
+    use std::os::unix::fs::symlink;
+    let base = std::env::temp_dir().join(format!("skills-digest-link-{}", std::process::id()));
+    let dir = base.join("skill");
+    write(&dir.join("SKILL.md"), b"x");
+    symlink(base.join("outside"), dir.join("escape")).unwrap();
+    let err = dir_digest(&dir).unwrap_err();
+    assert_eq!(err.code, "E_PATH_ESCAPE");
+    fs::remove_dir_all(&base).unwrap();
 }

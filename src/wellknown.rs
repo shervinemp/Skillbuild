@@ -308,7 +308,7 @@ pub fn resolve(reference: &str, options: &CompileOptions) -> Result<ResolvedSour
 fn staging(dir: &Path) -> Result<PathBuf> {
     let parent = dir.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
-    let tmp = parent.join(format!(".tmp-{}", std::process::id()));
+    let tmp = crate::compiler::staging_path(parent);
     if tmp.exists() {
         fs::remove_dir_all(&tmp)?;
     }
@@ -373,7 +373,7 @@ fn extract_zip(dest: &Path, bytes: &[u8]) -> Result<()> {
     let mut count = 0usize;
     let mut total = 0u64;
     for i in 0..archive.len() {
-        let mut entry = archive
+        let entry = archive
             .by_index(i)
             .map_err(|e| SkillError::new("E_REF_UNSUPPORTED", format!("zip: {e}")))?;
         let name = entry.name().to_string();
@@ -396,14 +396,17 @@ fn extract_zip(dest: &Path, bytes: &[u8]) -> Result<()> {
             ));
         }
         count += 1;
-        total += entry.size();
         limit(count, total)?;
         let out = dest.join(&path);
         if let Some(parent) = out.parent() {
             fs::create_dir_all(parent)?;
         }
+        // The header can lie about the uncompressed size, so cap the copy.
+        let allowed = MAX_ARCHIVE_BYTES.saturating_sub(total) + 1;
         let mut file = fs::File::create(&out)?;
-        std::io::copy(&mut entry, &mut file)?;
+        let written = std::io::copy(&mut entry.take(allowed), &mut file)?;
+        total += written;
+        limit(count, total)?;
     }
     Ok(())
 }
