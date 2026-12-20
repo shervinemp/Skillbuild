@@ -18,7 +18,7 @@ integrity, or a server.
   trust rules.
 - **Servable** - a built-in MCP server (`search_skills` / `load_skill`) that also
   speaks the official SEP-2640 Skills Extension.
-- **Small** - one Rust binary, 8 runtime dependencies, no runtime.
+- **Small** - one Rust binary, 12 runtime dependencies, no runtime.
 
 > **Naming note:** "Skillbuild" names an independent, draft superset profile of the
 > agentskills.io format. It is not an official version of the Agent Skills standard
@@ -158,7 +158,7 @@ differentially tested against Jinja2 (`minijinja`) with every divergence pinned,
 against JSON Schema Draft 2020-12 (`jsonschema`), manifest versions against SemVer, and
 every `SKILL.md` against the agentskills.io v1 frontmatter rules. These are dev-only
 dependencies - the shipped binary uses neither Jinja nor a full JSON Schema validator.
-The official `anthropics/skills` library also compiles unchanged (19 skills, checked
+The official `anthropics/skills` library also compiles unchanged (20 skills, checked
 against `main` in Dec 2026) - v1 compatibility is exercised on real content, not just
 our own fixtures.
 
@@ -169,8 +169,10 @@ are verified but there is no signing command.
 
 ## Status
 
-Design phase with a working reference compiler covering the deterministic core.
+Design phase: the format is a draft, and the reference compiler covers the
+deterministic core, the MCP server (tools + SEP-2640), and `.well-known`
+distribution. See `SPEC.md` Section 16 for open items.
 
 ## License
 
-Apache-2.0. See `LICENSE` and `NOTICE`.
+Apache-2.0. See `LICENSE` and `NOTICE`. Security reports: see `SECURITY.md`.
