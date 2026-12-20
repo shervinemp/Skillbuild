@@ -88,6 +88,7 @@ COMMON OPTIONS
   --bundle             Inline every import into a self-contained artifact (build, ci)
   --out <dir>          Artifact directory, relative to root (build, ci; default: dist)
   --strict             Non-zero exit when lint finds warnings
+  --require-signatures  Fail verify when a non-workspace source is unsigned
   --params key=value   Set a skill parameter (repeatable)
   --skill <name>       Restrict to one skill
   --ctx <file.json>    Host context payload
@@ -152,9 +153,11 @@ imports at their pinned commits when a lockfile exists."
         }
         "verify" => {
             "\
-skillbuild verify [root]
+skillbuild verify [root] [--require-signatures] [--offline]
 
-Check lockfile digests and Ed25519 signatures of every pinned source."
+Check lockfile digests and Ed25519 signatures of every pinned source.
+With --require-signatures, an unsigned non-workspace source is an error
+(E_SIGNATURE_REQUIRED); path: sources are exempt."
         }
         "ci" => {
             "\
@@ -177,8 +180,8 @@ into skillbuild.yaml."
             "\
 skillbuild serve [root]
 
-Run the MCP stdio server exposing search_skills and load_skill for the
-workspace."
+Run the MCP stdio server: search_skills and load_skill, plus the SEP-2640
+skills extension over resources, for the workspace."
         }
         _ => {
             print_root_help();
@@ -196,6 +199,7 @@ struct CommonArgs {
     offline: bool,
     bundle: bool,
     strict: bool,
+    require_signatures: bool,
     out: PathBuf,
     skill: Option<String>,
     ctx: Option<PathBuf>,
@@ -210,6 +214,7 @@ fn parse_common(args: &[String]) -> Result<CommonArgs> {
         offline: false,
         bundle: false,
         strict: false,
+        require_signatures: false,
         out: PathBuf::from("dist"),
         skill: None,
         ctx: None,
@@ -222,6 +227,7 @@ fn parse_common(args: &[String]) -> Result<CommonArgs> {
             "--offline" => out.offline = true,
             "--bundle" => out.bundle = true,
             "--strict" => out.strict = true,
+            "--require-signatures" => out.require_signatures = true,
             "--out" => {
                 i += 1;
                 out.out =
@@ -613,7 +619,11 @@ fn do_verify(common: &CommonArgs) -> Result<()> {
                 format!("{identity}: lockfile digest does not match the source"),
             ));
         }
-        let Some(signature) = skillbuild::signature::load_signature(&source.dir)? else {
+        let signature = skillbuild::signature::load_signature(&source.dir)?;
+        if common.require_signatures {
+            skillbuild::signature::require_signature(identity, signature.as_ref())?;
+        }
+        let Some(signature) = signature else {
             unsigned += 1;
             continue;
         };
@@ -792,6 +802,12 @@ fn cmd_wrap(args: &[String]) -> Result<()> {
                         .cloned()
                         .ok_or_else(|| SkillError::new("E_CLI_USAGE", "--root needs a path"))?,
                 );
+            }
+            other if other.starts_with('-') => {
+                return Err(SkillError::new(
+                    "E_CLI_USAGE",
+                    format!("unknown option {other:?} (try: skillbuild help wrap)"),
+                ));
             }
             other => skill_dir = Some(PathBuf::from(other)),
         }

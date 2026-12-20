@@ -476,10 +476,13 @@ match Cargo's `--frozen`.
 ```powershell
 skillbuild verify examples
 # 0 verified, 2 unsigned
+skillbuild verify . --require-signatures   # unsigned non-workspace sources fail
 ```
 
 `verify` also re-checks every locked source's digest, so a modified imported
-skill fails there with `E_INTEGRITY_MISMATCH`.
+skill fails there with `E_INTEGRITY_MISMATCH`. With `--require-signatures`, an
+unsigned source outside the workspace is `E_SIGNATURE_REQUIRED` - the first
+resolution is the one moment a digest alone cannot protect you.
 
 There is no signing command by design: private keys belong in the HSM, CI
 secret store or keyless signer you already operate. The crate exposes the exact
@@ -687,8 +690,9 @@ imports:
 
 `skillbuild lock` clones/fetches into `.skillbuild-cache/`, resolves the range to the
 maximum satisfying tag, records the tag version, commit, and directory digest,
-and checks the skill out at that commit. Later builds are offline and pinned
-until you run `skills update`. Check `.skillbuild-cache/` into `.gitignore`, not git.
+and checks the skill out at that commit. Later builds are pinned to that
+resolution (add `--offline` to also forbid network access) until you re-lock with
+`skillbuild lock`. Check `.skillbuild-cache/` into `.gitignore`, not git.
 
 ### D. Model-adaptive instructions
 
@@ -712,7 +716,7 @@ Follow these steps for each failing test:
 1. Maintainers edit skills in a registry repo; CI runs `lock --check`,
    `verify`, and `build --check`.
 2. A consumer repo imports `git:...@^1.4.0` and commits its lockfile.
-3. Renovate-style updates bump the range deliberately via `skills update`.
+3. Renovate-style updates bump the range deliberately, then `skillbuild lock`.
 4. Auditors diff `provenance.json` and the compiled Markdown in review.
 
 ## 16. Patterns and anti-patterns
@@ -758,6 +762,7 @@ Follow these steps for each failing test:
 | `E_VERSION_PIN_MISMATCH` | `load_skill(version=...)` differs from resolved | omit the pin or match it |
 | `E_SKILL_AMBIGUOUS` | one name resolves to different sources | rename one skill, or load the parent first to disambiguate |
 | `E_OFFLINE` | `--offline` and the source is not cached | run once online, or drop `--offline` |
+| `E_SIGNATURE_REQUIRED` | `--require-signatures` and the source is unsigned | sign the source or drop the flag |
 | `E_TEMPLATE_SYNTAX` | malformed tag / expression | check quotes and `{% endif %}` balance |
 | `E_TEMPLATE_NONSCALAR_INTERP` | `{{ params.array }}` | use `join(...)` |
 | `E_TEMPLATE_NULL_INTERP` | `{{ params.missing }}` | use `default(...)` |

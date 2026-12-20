@@ -479,10 +479,11 @@ declaring skill), so two skills importing one directory share an entry.
 
 | Command | Behavior |
 |---|---|
-| `skills install` | Resolve, update the lockfile, fetch into the local store (atomic write). |
-| `skillbuild ci` / `--frozen` | Never writes. `E_LOCKFILE_OUTDATED` if a manifest range is unsatisfied or a source is missing. |
-| `skills update [alias]` | Re-resolve ignoring the pin, max-satisfying, rewrite entries. |
-| `skillbuild verify` | Check signatures and directory digests. |
+| `skillbuild lock` | Resolve fresh (max-satisfying), fetch into the local store, rewrite the lockfile. This is the install / update-all flow. |
+| `skillbuild ci` / `--frozen` / `--offline` | Never writes. `E_LOCKFILE_OUTDATED` if a manifest range is unsatisfied or a source is missing; `--offline` forbids fetching (`E_OFFLINE`). |
+| `skillbuild verify [--require-signatures]` | Check signatures and directory digests; with the flag, an unsigned non-workspace source is `E_SIGNATURE_REQUIRED`. |
+
+Selective per-alias update is not in the reference CLI; `lock` re-resolves everything.
 
 The lockfile is generated: on merge conflicts, delete it and re-run install.
 
@@ -540,7 +541,9 @@ Resolve the workspace root from MCP roots or cwd, canonicalize it, resolve the t
 
 Registry manifests MAY carry a detached Ed25519 signature over the canonical
 `skillbuild.yaml` bytes plus the lockfile entry; `skillbuild verify` checks it against a
-configured key set. Workspace skills need no signature.
+configured key set. Workspace skills need no signature. Clients MAY require
+signatures for non-workspace sources (`verify --require-signatures`), which closes
+the first-resolution trust gap; workspace (`path:`) sources stay exempt.
 
 The signed message is the canonical manifest text (UTF-8, NFC, LF, exactly one
 trailing newline) followed by the compact canonical JSON of the lockfile entry.
@@ -555,6 +558,8 @@ and `skillbuild.keys.json` (`{"keys": {"<keyId>": "<base64 public key>"}}`).
 | `skillbuild build --check` | Compile in memory and byte-compare with committed artifacts; drift is `E_BUILD_DRIFT`. Writes nothing. |
 | `skillbuild wrap <dir> --import <alias>` | Authoring-time flattening (Section 9.1.1): print the merged params schema and the binding block to paste into the manifest. Supports `--include`, `--exclude`, `--rename child=parent`, `--root`. Warns (`W_PARAM_SHADOW`) when a wrapper param overrides an import param of the same name with a different schema. |
 | `skillbuild ci` | One-command pipeline: frozen lockfile resolution (Section 9.5) -> `verify` -> `build --check` from the lockfile. A missing artifact is `E_BUILD_DRIFT`, not a silent skip. |
+| `skillbuild verify` | Section 10.5: re-check every locked source's digest and signature (`--require-signatures`). |
+| `skillbuild graph` | Read-only audit: which skills require which locked sources, plus locked entries nothing references. |
 | `skillbuild lint` | Section 12. |
 
 Recommended CI pipeline: `skillbuild ci` → conformance suite. Run `lock --check`
@@ -686,6 +691,7 @@ interface carries no params or session ctx, by SEP-2640's design.
 | `E_VERSION_PIN_MISMATCH` | `load_skill` pin differs from the resolved version | yes |
 | `E_SKILL_AMBIGUOUS` | one skill name resolves to different sources | yes |
 | `E_OFFLINE` | `--offline` and a source is not in the cache | yes |
+| `E_SIGNATURE_REQUIRED` | `--require-signatures` and a non-workspace source is unsigned | yes |
 | `E_TOOL_UNKNOWN` | unknown MCP tool name | yes |
 | `E_RESOURCE_NOT_FOUND` | unknown MCP resource or directory URI (SEP-2640 layer) | yes |
 | `E_BUILD_DRIFT` | committed artifact missing or differs from recompiled output | yes |

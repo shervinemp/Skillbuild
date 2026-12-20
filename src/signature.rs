@@ -86,6 +86,19 @@ pub fn load_signature(dir: &Path) -> Result<Option<SignatureFile>> {
     Ok(Some(parsed))
 }
 
+/// Strict-mode policy: every non-workspace source must carry a signature.
+/// Workspace (`path:`) skills are exempt - local content is verified by
+/// digest, not signature (SPEC Section 10.5).
+pub fn require_signature(identity: &str, signature: Option<&SignatureFile>) -> Result<()> {
+    if signature.is_none() && !identity.starts_with("path:") {
+        return Err(SkillError::new(
+            "E_SIGNATURE_REQUIRED",
+            format!("{identity}: unsigned source (signatures are required)"),
+        ));
+    }
+    Ok(())
+}
+
 /// Key set from `skillbuild.keys.json`: `{"keys": {"<keyId>": "<base64 public key>"}}`.
 pub fn load_keys(root: &Path) -> Result<BTreeMap<String, String>> {
     let path = root.join(KEYS_FILE);
@@ -103,4 +116,21 @@ pub fn load_keys(root: &Path) -> Result<BTreeMap<String, String>> {
         }
     }
     Ok(keys)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn required_signatures_exempt_workspace_sources() {
+        let sig = SignatureFile {
+            key_id: "k".to_string(),
+            signature: "s".to_string(),
+        };
+        assert!(require_signature("git:github.com/acme/skills//x", Some(&sig)).is_ok());
+        assert!(require_signature("path:shared/x", None).is_ok());
+        let err = require_signature("git:github.com/acme/skills//x", None).unwrap_err();
+        assert_eq!(err.code, "E_SIGNATURE_REQUIRED");
+    }
 }
