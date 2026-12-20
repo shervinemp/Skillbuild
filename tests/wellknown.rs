@@ -147,3 +147,58 @@ fn wellknown_archive_artifacts_are_rejected_for_now() {
     assert_eq!(err.code, "E_REF_UNSUPPORTED");
     let _ = fs::remove_dir_all(&base);
 }
+
+/// A one-shot HTTP origin: serves `bodies` in order, one connection each.
+fn serve_http(bodies: Vec<Vec<u8>>) -> (String, std::thread::JoinHandle<()>) {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = std::thread::spawn(move || {
+        for body in bodies {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = stream.read(&mut buf).unwrap();
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(head.as_bytes()).unwrap();
+            stream.write_all(&body).unwrap();
+        }
+    });
+    (format!("http://127.0.0.1:{port}"), handle)
+}
+
+#[test]
+fn wellknown_fetches_over_http() {
+    let base = temp_dir("http");
+    let content = "---\nname: greet\ndescription: h\n---\nHello over http\n";
+    let index = json!({
+        "$schema": "https://schemas.agentskills.io/discovery/0.2.0/schema.json",
+        "skills": [{
+            "name": "greet",
+            "type": "skill-md",
+            "description": "published",
+            "url": "/.well-known/agent-skills/greet/SKILL.md",
+            "digest": digest(content.as_bytes()),
+        }]
+    })
+    .to_string();
+    // lock resolves the import once: index first, then the artifact.
+    let (origin, server) = serve_http(vec![index.into_bytes(), content.as_bytes().to_vec()]);
+
+    let (skill, mut options) = importer(&base);
+    options.wellknown_base = Some(origin);
+    let lock = lock_workspace(&options.workspace_root, &options).unwrap();
+    lockfile::save(&options.workspace_root.join("skillbuild.lock.json"), &lock).unwrap();
+    server.join().unwrap();
+
+    let mut locked = options.clone();
+    locked.lockfile = lockfile::load(&options.workspace_root.join("skillbuild.lock.json")).unwrap();
+    let compiled = compile_skill(&skill, json!({}), &ctx(), &locked).unwrap();
+    assert!(compiled.markdown.contains("Hello over http"));
+    assert!(compiled.markdown.contains("trust: verified"));
+
+    let _ = fs::remove_dir_all(&base);
+}
