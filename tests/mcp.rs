@@ -220,9 +220,11 @@ fn load_skill_reports_metadata_and_param_summaries() {
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"search_skills","arguments":{"query":"owasp-api"}}}"#,
         r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"load_skill","arguments":{"name":"api-security-audit","params":{"framework":"fastapi"}}}}"#,
         r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"load_skill","arguments":{"name":"api-security-audit","version":"9.9.9"}}}"#,
+        r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"load_skill","arguments":{"name":5}}}"#,
+        r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"search_skills","arguments":{"limit":0}}}"#,
     ];
     let responses = serve_requests(&examples_root(), &requests);
-    assert_eq!(responses.len(), 4);
+    assert_eq!(responses.len(), 6);
 
     // Param summaries carry the constraints a model needs to pass valid args.
     let payload = responses[1]["result"]["content"][0]["text"]
@@ -264,6 +266,15 @@ fn load_skill_reports_metadata_and_param_summaries() {
         .as_str()
         .unwrap();
     assert!(error.contains("E_VERSION_PIN_MISMATCH"), "{error}");
+
+    // The declared input schema is enforced server-side, not just advertised.
+    for index in [4, 5] {
+        assert_eq!(responses[index]["result"]["isError"], true);
+        let error = responses[index]["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap();
+        assert!(error.contains("E_PARAM_INVALID"), "{error}");
+    }
 }
 
 #[test]

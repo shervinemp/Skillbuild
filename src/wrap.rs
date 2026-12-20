@@ -149,13 +149,21 @@ pub fn wrap_import(
 
     required.sort();
     required.dedup();
-    // A wrapper-provided default satisfies a required param.
-    required.retain(|name| {
-        merged_props
-            .get(name)
-            .map(|schema| schema.get("default").is_none())
-            .unwrap_or(false)
-    });
+    let mut kept = Vec::new();
+    for name in required {
+        match merged_props.get(&name) {
+            // A wrapper-provided default satisfies a required param.
+            Some(schema) if schema.get("default").is_some() => {}
+            Some(_) => kept.push(name),
+            None => {
+                return Err(SkillError::new(
+                    "E_MANIFEST_INVALID",
+                    format!("required param {name:?} has no matching property"),
+                ))
+            }
+        }
+    }
+    let required = kept;
 
     let mut merged = Map::new();
     merged.insert("type".to_string(), json!("object"));

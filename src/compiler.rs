@@ -954,6 +954,7 @@ pub fn compile_skill(
     root_tools.dedup();
     let mut provenance_imports = Vec::new();
     let mut lazy_refs = Vec::new();
+    let mut resolved_sources: HashMap<String, String> = HashMap::new();
     let mut stack = Vec::new();
     let markdown = compile_node(
         &skill,
@@ -964,6 +965,7 @@ pub fn compile_skill(
         options,
         &mut provenance_imports,
         &mut lazy_refs,
+        &mut resolved_sources,
         &root_tools,
     )?;
     let markdown = canonicalize(&markdown);
@@ -1040,6 +1042,7 @@ fn compile_node(
     options: &CompileOptions,
     provenance: &mut Vec<Value>,
     lazy_refs: &mut Vec<LazyReference>,
+    resolved_sources: &mut HashMap<String, String>,
     root_tools: &[String],
 ) -> Result<String> {
     let identity = relative_identity(&skill.dir, &options.workspace_root);
@@ -1072,6 +1075,28 @@ fn compile_node(
 
     for (alias, import) in &skill.imports {
         let source = resolve_import(&import.reference, &skill.dir, options)?;
+        // One source must mean one revision for the whole build: without a
+        // lockfile each import resolves independently, and silent mixing is
+        // worse than an explicit conflict.
+        let pin = source.commit.clone().unwrap_or_default();
+        match resolved_sources.entry(source.identity.clone()) {
+            std::collections::hash_map::Entry::Occupied(existing) => {
+                if existing.get() != &pin {
+                    return Err(SkillError::new(
+                        "E_IMPORT_VERSION_CONFLICT",
+                        format!(
+                            "{}: resolved to two revisions in one build ({} and {}); run skillbuild lock",
+                            source.identity,
+                            existing.get(),
+                            pin
+                        ),
+                    ));
+                }
+            }
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert(pin);
+            }
+        }
         let child = load_skill(&source.dir)?;
         for tool in &child.allowed_tools {
             if !root_tools.contains(tool) {
@@ -1175,6 +1200,7 @@ fn compile_node(
                 options,
                 provenance,
                 lazy_refs,
+                resolved_sources,
                 root_tools,
             )?;
             includes.insert(

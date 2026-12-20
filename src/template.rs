@@ -806,6 +806,7 @@ impl TParser {
         let cond_src = src.trim_start_matches("if").trim();
         let mut branches = Vec::new();
         let mut cond = Some(parse_expr(cond_src)?);
+        let mut seen_else = false;
         loop {
             let body = self.parse_until(&["elif", "else", "endif"])?;
             branches.push((cond.take(), body));
@@ -815,13 +816,17 @@ impl TParser {
             let name = src.split_whitespace().next().unwrap_or("");
             match name {
                 "elif" => {
-                    if branches.last().map(|(c, _)| c.is_none()).unwrap_or(false) {
+                    if seen_else {
                         return Err(err("E_TEMPLATE_SYNTAX", "'elif' after 'else'"));
                     }
                     cond = Some(parse_expr(src.trim_start_matches("elif").trim())?);
                     self.i += 1;
                 }
                 "else" => {
+                    if seen_else {
+                        return Err(err("E_TEMPLATE_SYNTAX", "'else' after 'else'"));
+                    }
+                    seen_else = true;
                     cond = None;
                     self.i += 1;
                 }

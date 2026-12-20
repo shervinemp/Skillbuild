@@ -102,6 +102,15 @@ pub fn check_schema(schema: &Value, path: &str) -> Result<()> {
                 }
             }
         }
+    } else if let Some(required) = obj.get("required") {
+        // `required` without `properties` can never be satisfied.
+        if required.as_array().map(|a| !a.is_empty()).unwrap_or(true) {
+            return Err(perr(
+                "E_PARAM_SCHEMA_UNSUPPORTED",
+                path,
+                "required needs properties",
+            ));
+        }
     }
     if let Some(items) = obj.get("items") {
         check_schema(items, &format!("{path}.items"))?;
@@ -176,6 +185,26 @@ fn type_ok(typ: &str, value: &Value) -> bool {
     }
 }
 
+/// JSON value equality as JSON Schema defines it: numbers compare by value
+/// (`1` equals `1.0`), arrays and objects element-wise.
+fn json_equal(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => x.as_f64() == y.as_f64(),
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(a, b)| json_equal(a, b))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter().all(|(key, value)| {
+                    y.get(key)
+                        .map(|other| json_equal(value, other))
+                        .unwrap_or(false)
+                })
+        }
+        _ => a == b,
+    }
+}
+
 pub fn validate(schema: &Value, value: &Value, path: &str) -> Result<()> {
     if let Some(t) = schema.get("type").and_then(Value::as_str) {
         if !type_ok(t, value) {
@@ -183,7 +212,7 @@ pub fn validate(schema: &Value, value: &Value, path: &str) -> Result<()> {
         }
     }
     if let Some(options) = schema.get("enum").and_then(Value::as_array) {
-        if !options.iter().any(|option| option == value) {
+        if !options.iter().any(|option| json_equal(option, value)) {
             return Err(perr(
                 "E_PARAM_INVALID",
                 path,

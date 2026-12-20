@@ -731,6 +731,12 @@ fn cmd_ci(args: &[String]) -> Result<()> {
 }
 
 fn cmd_serve(args: &[String]) -> Result<()> {
+    if args.len() > 1 || args.first().map(|a| a.starts_with('-')).unwrap_or(false) {
+        return Err(SkillError::new(
+            "E_CLI_USAGE",
+            "usage: skillbuild serve [root]",
+        ));
+    }
     let root = args
         .first()
         .map(PathBuf::from)

@@ -69,7 +69,7 @@ fn collect(dir: &Path, root: &Path, ignores: &[String], out: &mut Vec<Entry>) ->
         let meta = fs::symlink_metadata(&path).map_err(|e| err("E_FS_ERROR", e.to_string()))?;
         let ft = meta.file_type();
         let rel = relative_posix(&path, root)?;
-        if rel == ".git" || rel.starts_with(".git/") {
+        if rel.split('/').any(|segment| segment == ".git") {
             continue;
         }
         if is_ignored(&rel, ignores) {

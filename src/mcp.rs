@@ -210,12 +210,12 @@ fn tool_definitions() -> Value {
     json!([
         {
             "name": "search_skills",
-            "description": "Search available skills by name, description, or tags. Returns names, versions, param summaries, token estimates, and trust levels.",
+            "description": "Search available skills by name, description, metadata, or path. Returns names, versions, param summaries, token estimates, and trust levels.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "query": { "type": "string", "description": "Natural-language or keyword query." },
-                    "tags": { "type": "array", "items": { "type": "string" } },
+                    "tags": { "type": "array", "items": { "type": "string" }, "description": "Label filters matched against name, description, metadata and path." },
                     "limit": { "type": "integer", "minimum": 1, "maximum": 50, "default": 10 }
                 },
                 "additionalProperties": false
@@ -238,6 +238,36 @@ fn tool_definitions() -> Value {
     ])
 }
 
+fn arg_error(key: &str, expected: &str) -> SkillError {
+    SkillError::at("E_PARAM_INVALID", format!("arguments.{key}"), expected)
+}
+
+/// Tool input schemas are advisory on the wire; enforce them server-side.
+fn check_arg_keys(args: &Value, allowed: &[&str]) -> Result<()> {
+    let Some(map) = args.as_object() else {
+        return Err(SkillError::new(
+            "E_PARAM_INVALID",
+            "arguments must be an object",
+        ));
+    };
+    for key in map.keys() {
+        if !allowed.contains(&key.as_str()) {
+            return Err(arg_error(key, "unknown argument"));
+        }
+    }
+    Ok(())
+}
+
+fn check_string(args: &Value, key: &str, required: bool) -> Result<()> {
+    match args.get(key) {
+        Some(Value::String(text)) if !required || !text.is_empty() => Ok(()),
+        Some(Value::String(_)) => Err(arg_error(key, "must not be empty")),
+        Some(_) => Err(arg_error(key, "must be a string")),
+        None if required => Err(arg_error(key, "is required")),
+        None => Ok(()),
+    }
+}
+
 fn call_tool(root: &Path, params: &Value, session: &mut Session) -> Result<Value> {
     let name = params.get("name").and_then(Value::as_str).unwrap_or("");
     let args = params
@@ -250,12 +280,36 @@ fn call_tool(root: &Path, params: &Value, session: &mut Session) -> Result<Value
         .unwrap_or_else(|| json!({ "ctxVersion": "1.0" }));
     match name {
         "search_skills" => {
+            check_arg_keys(&args, &["query", "tags", "limit"])?;
+            check_string(&args, "query", false)?;
+            if let Some(tags) = args.get("tags") {
+                match tags {
+                    Value::Array(items) if items.iter().all(Value::is_string) => {}
+                    _ => return Err(arg_error("tags", "must be an array of strings")),
+                }
+            }
+            if let Some(limit) = args.get("limit") {
+                match limit.as_u64() {
+                    Some(n) if (1..=50).contains(&n) => {}
+                    _ => return Err(arg_error("limit", "must be an integer from 1 to 50")),
+                }
+            }
             let results = search_skills(root, &args)?;
             Ok(json!({
                 "content": [{ "type": "text", "text": serde_json::to_string_pretty(&results)? }]
             }))
         }
-        "load_skill" => load_skill_tool(root, &args, &host_ctx, session),
+        "load_skill" => {
+            check_arg_keys(&args, &["name", "params", "version"])?;
+            check_string(&args, "name", true)?;
+            check_string(&args, "version", false)?;
+            if let Some(params) = args.get("params") {
+                if !params.is_object() {
+                    return Err(arg_error("params", "must be an object"));
+                }
+            }
+            load_skill_tool(root, &args, &host_ctx, session)
+        }
         other => Err(SkillError::new(
             "E_TOOL_UNKNOWN",
             format!("unknown tool {other:?}"),
@@ -334,8 +388,14 @@ fn search_skills(root: &Path, args: &Value) -> Result<Value> {
     let mut results = Vec::new();
     for dir in discover_skills(root)? {
         let skill = load_skill(&dir)?;
-        let haystack =
-            format!("{} {} {}", skill.name, skill.description, dir.display()).to_lowercase();
+        let haystack = format!(
+            "{} {} {} {}",
+            skill.name,
+            skill.description,
+            skill.frontmatter,
+            dir.display()
+        )
+        .to_lowercase();
         if !query.is_empty() && !query.split_whitespace().all(|term| haystack.contains(term)) {
             continue;
         }

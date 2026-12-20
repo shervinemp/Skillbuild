@@ -47,9 +47,12 @@ pub fn load(path: &Path) -> Result<Option<Lockfile>> {
 }
 
 pub fn save(path: &Path, lockfile: &Lockfile) -> Result<()> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
     let text = serde_json::to_string_pretty(lockfile)
         .map_err(|e| SkillError::new("E_LOCKFILE_INVALID", e.to_string()))?;
-    let tmp = path.with_extension("json.tmp");
+    let unique = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("json.tmp-{}-{unique}", std::process::id()));
     fs::write(&tmp, format!("{text}\n"))?;
     fs::rename(&tmp, path)?;
     Ok(())

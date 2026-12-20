@@ -341,6 +341,26 @@ fn multiple_importers_intersect_ranges() {
     let key = "git:github.com/acme/skills//tools/greet";
     assert_eq!(lock.sources[key].version.as_deref(), Some("1.0.1"));
 
+    // One build must not mix two revisions of one source.
+    let root = ws.join("root");
+    write(
+        &root.join("SKILL.md"),
+        "---\nname: root\ndescription: t\n---\nfallback\n",
+    );
+    write(
+        &root.join("skillbuild.yaml"),
+        "name: root\ndescription: t\nversion: \"1.0.0\"\nformat: \"1.0\"\nimports:\n  a:\n    ref: \"git:github.com/acme/skills//tools/greet@^1.0.0\"\n    mode: lazy\n  b:\n    ref: \"git:github.com/acme/skills//tools/greet@~1.0.0\"\n    mode: lazy\n",
+    );
+    let err =
+        compile_skill(&root, json!({}), &json!({ "ctxVersion": "1.0" }), &options).unwrap_err();
+    assert_eq!(err.code, "E_IMPORT_VERSION_CONFLICT");
+
+    // With the joint lock, the same build is consistent.
+    lockfile::save(&ws.join("skillbuild.lock.json"), &lock).unwrap();
+    let mut locked = options.clone();
+    locked.lockfile = lockfile::load(&ws.join("skillbuild.lock.json")).unwrap();
+    compile_skill(&root, json!({}), &json!({ "ctxVersion": "1.0" }), &locked).unwrap();
+
     // Disjoint ranges are a conflict, not a silent last-writer-wins.
     make_skill("skill-b", "^2.0.0");
     let err = lock_workspace(&ws, &options).unwrap_err();
