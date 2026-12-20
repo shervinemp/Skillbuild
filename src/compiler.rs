@@ -491,7 +491,7 @@ fn checkout_skill(cache: &Path, commit: &str, skill_path: &str, root: &Path) -> 
     Ok(target)
 }
 
-/// Resolve an import reference (`path:` or `git:`) to a source directory.
+/// Resolve an import reference (`path:`, `git:` or `wellknown:`) to a source directory.
 pub fn resolve_import(
     reference: &str,
     declaring: &Path,

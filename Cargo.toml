@@ -22,10 +22,6 @@ zip = { version = "2", default-features = false, features = ["deflate"] }
 tar = "0.4"
 flate2 = "1"
 
-[[bin]]
-name = "skillbuild"
-path = "src/main.rs"
-
 [dev-dependencies]
 jsonschema = "0.66.0"
 minijinja = "3.1.0"

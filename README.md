@@ -107,6 +107,7 @@ output.
 - `spec/schemas/` - JSON Schemas for `skillbuild.yaml`, the static `ctx` payload, and
   `skillbuild.lock.json`.
 - `spec/conformance/` - conformance fixture format and required coverage.
+- `SECURITY.md` - how to report vulnerabilities and what's in scope.
 - `examples/` - a worked multi-skill workspace: `api-security-audit` imports
   `owasp-api` inline (with bound params) and `sarif-output` lazily.
 - `src/` - the reference compiler in Rust (single static binary, no runtime).
