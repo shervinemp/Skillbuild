@@ -305,7 +305,7 @@ conservative fallback.
 
 ## 10. Imports and composition
 
-Two reference schemes:
+Three reference schemes:
 
 ```yaml
 imports:
@@ -320,6 +320,9 @@ imports:
   sarif:
     ref: "git:github.com/acme/skills//sarif-output@1.0.2"
     mode: lazy
+  review:
+    ref: "wellknown:example.com//code-review"  # .well-known/agent-skills
+    mode: inline
 ```
 
 - `inline`: compiled with its bound params and inserted where
@@ -333,6 +336,16 @@ imports:
   downgraded to lazy.
 - Git refs: `git:<host>/<repo>//<skill-path>@<ref>` where ref is a SemVer
   range (`^1.3.0`, `~1.3.0`, `1.3.0`), `branch:name`, or a commit SHA.
+- Well-known refs: `wellknown:<host>//<name>` resolve through the publisher's
+  `/.well-known/agent-skills/index.json` (the agentskills.io distribution
+  draft). The index names each artifact's URL and SHA-256 digest; the digest is
+  the immutable pin (lockfile `commit`), verified before anything is cached.
+  Only `type: skill-md` artifacts are supported today; archives are
+  `E_REF_UNSUPPORTED` until safe extraction lands. Add `@sha:<hex>` to pin a
+  digest in the ref itself, like a git commit.
+- Every import names its own source: there is no ambient registry, so several
+  repositories are just several refs, and switching one is editing its `ref`
+  (then re-locking).
 - Max transitive depth 3 by default; cycles are errors.
 - Root instructions win by default (`precedence: root-first`).
 

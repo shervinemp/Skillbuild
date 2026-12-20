@@ -406,12 +406,14 @@ merge.
 ### 9.2 Reference grammar
 
 ```
-ref        = path-ref / git-ref
+ref        = path-ref / git-ref / wellknown-ref
 path-ref   = "path:" relative-path
 git-ref    = "git:" host "/" repo-path "//" [ skill-path ] "@" ref-spec
+wellknown-ref = "wellknown:" host "//" skill-name [ "@sha:" 64HEX ]
 host       = segment *( "." segment )
 repo-path  = segment *( "/" segment )
 skill-path = segment *( "/" segment )
+skill-name = 1*( %x61-7A / DIGIT / "-" )
 segment    = 1*( ALPHA / DIGIT / "." / "_" / "-" / "~" )
 ref-spec   = semver-range / "branch:" branch-name / [ "sha:" ] commit-hex
 commit-hex = 7*40( HEXDIG )
@@ -428,10 +430,15 @@ Normalization:
    `branch:name` and are resolved to a commit at lock time.
 6. `path:` references are relative to the declaring skill directory, use `/`, and
    MUST NOT escape the workspace root (Section 10.3).
+7. `wellknown:` references resolve through the publisher's
+   `<origin>/.well-known/agent-skills/index.json` (agentskills.io distribution
+   draft). The index entry's `digest` is verified against the fetched artifact;
+   it is the immutable pin, stored in the lockfile entry's `commit`. A `@sha:`
+   pin in the ref must agree with the lockfile.
 
 Canonical reference string (used in messages and provenance): the normalized source
-without the ref, e.g. `git:github.com/acme/skills//owasp-api` or
-`path:../shared/sql-rules`.
+without the ref, e.g. `git:github.com/acme/skills//owasp-api`,
+`wellknown:example.com//code-review`, or `path:../shared/sql-rules`.
 
 ### 9.3 Resolution
 
@@ -443,6 +450,11 @@ Single version per source (npm-style), not multi-version:
 4. A pinned commit must satisfy all other ranges or it is the same conflict.
 5. Compile each `(source, version, rendered params)` tuple once; aliases are
    deduplicated but each include site keeps its own banner.
+6. Digest-addressed sources (`wellknown:`) have no version range: the published
+   artifact digest is the pin, and a locked digest resolves from cache without
+   the network. A changed upstream digest against a lockfile entry is
+   `E_LOCKFILE_OUTDATED`; a digest that disagrees with the fetched bytes is
+   `E_INTEGRITY_MISMATCH`.
 
 ### 9.4 Composition guardrails
 
@@ -475,7 +487,9 @@ Keyed by canonical source identity, not by range string:
 ```
 
 `path:` keys are canonical **workspace-relative** paths (not relative to the
-declaring skill), so two skills importing one directory share an entry.
+declaring skill), so two skills importing one directory share an entry. For
+digest-addressed sources (`wellknown:`) `version` is absent and `commit` holds
+the artifact SHA-256.
 
 | Command | Behavior |
 |---|---|
@@ -723,3 +737,4 @@ release and is renumbered 1.0. From the last draft:
 - Ecosystem status claims from the source design document were not independently verified (community servers, RFC numbers), except SEP-2640, now confirmed as the official MCP Skills Extension (`io.modelcontextprotocol/skills`) serving skills as resources; `serve` implements both the extension and the tools surface. Re-check the rest before relying on them.
 - The `pattern` regex dialect and the reference compiler's Rust regex subset diverge from full ECMA-262.
 - Deeper lint detectors (tool conflicts, severity inversion) and a signing CLI remain unimplemented.
+- `.well-known/agent-skills` support follows the 0.2.0 draft index (the agentskills.io distribution proposal); field names may move before it is final, and archive artifacts are not supported yet.

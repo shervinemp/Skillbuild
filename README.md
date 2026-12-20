@@ -144,11 +144,13 @@ Options: `--check`, `--params key=value` (repeatable), `--skill name`, `--ctx fi
 Implemented: manifest loading, params defaults/validation, ctx defaults and
 negotiation, `path:` imports (inline/lazy, DAG cycle and depth checks, trust
 verification against the lockfile, inline downgrade for unverified imports with
-quarantine placeholders, tool-permission monotonicity), the restricted template engine,
-canonical output, provenance, the canonical directory digest, and an MCP server
-(`serve` over stdio, or the embeddable `mcp::handle` core) implementing both the
-SEP-2640 Skills Extension and the 2-tool surface, with session-scoped lazy-child
-resolution.
+quarantine placeholders, tool-permission monotonicity), `wellknown:` imports
+against the agentskills.io `.well-known/agent-skills` discovery draft
+(skill-md artifacts, digest-pinned, cached by digest), the restricted template
+engine, canonical output, provenance, the canonical directory digest, and an
+MCP server (`serve` over stdio, or the embeddable `mcp::handle` core)
+implementing both the SEP-2640 Skills Extension and the 2-tool surface, with
+session-scoped lazy-child resolution.
 
 Ecosystem compatibility is test-enforced, not just claimed: the template subset is
 differentially tested against Jinja2 (`minijinja`) with every divergence pinned, params

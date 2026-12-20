@@ -32,6 +32,8 @@ pub struct Session {
     /// `None` marks a name that different parents resolved to different
     /// sources, which is an error rather than a silent pick.
     lazy: BTreeMap<String, Option<LazyTarget>>,
+    /// SEP-2640 catalog snapshot for this connection.
+    catalog: Option<Catalog>,
 }
 
 /// A lazy child seen in compiled output: where it lives and what the hint said.
@@ -174,11 +176,13 @@ pub fn handle(root: &Path, request: &Value, session: &mut Session) -> Result<Opt
         }
         "ping" => ok_response(id, json!({})),
         "tools/list" => ok_response(id, json!({ "tools": tool_definitions() })),
-        "skills/list" => rpc_result(id, skills_list(root)),
-        "skills/get" => rpc_result(id, skills_get(root, &params)),
-        "resources/list" => rpc_result(id, resources_list(root)),
-        "resources/read" => rpc_result(id, resources_read(root, &params)),
-        "resources/directory/read" => rpc_result(id, directory_read(root, &params)),
+        "skills/list" => rpc_result(id, skills_list(catalog(root, session)?)),
+        "skills/get" => rpc_result(id, skills_get(catalog(root, session)?, &params)),
+        "resources/list" => rpc_result(id, resources_list(catalog(root, session)?)),
+        "resources/read" => rpc_result(id, resources_read(catalog(root, session)?, &params)),
+        "resources/directory/read" => {
+            rpc_result(id, directory_read(catalog(root, session)?, &params))
+        }
         "tools/call" => match call_tool(root, &params, session) {
             Ok(result) => ok_response(id, result),
             Err(e) => ok_response(
@@ -693,8 +697,16 @@ fn skill_entry_json(skill: &SkillEntry, files: &BTreeMap<String, FileEntry>) -> 
     })
 }
 
-fn skills_list(root: &Path) -> Result<Value> {
-    let catalog = build_catalog(root)?;
+/// The catalog is a per-connection snapshot: walked and hashed once, then
+/// reused for every resources request. Reconnect to observe changes on disk.
+fn catalog<'a>(root: &Path, session: &'a mut Session) -> Result<&'a Catalog> {
+    if session.catalog.is_none() {
+        session.catalog = Some(build_catalog(root)?);
+    }
+    Ok(session.catalog.as_ref().unwrap())
+}
+
+fn skills_list(catalog: &Catalog) -> Result<Value> {
     let skills: Vec<Value> = catalog
         .skills
         .iter()
@@ -703,9 +715,8 @@ fn skills_list(root: &Path) -> Result<Value> {
     Ok(json!({ "resultType": "complete", "skills": skills }))
 }
 
-fn skills_get(root: &Path, params: &Value) -> Result<Value> {
+fn skills_get(catalog: &Catalog, params: &Value) -> Result<Value> {
     let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
-    let catalog = build_catalog(root)?;
     let skill = catalog
         .skills
         .iter()
@@ -729,15 +740,13 @@ fn resource_json(file: &FileEntry) -> Value {
     resource
 }
 
-fn resources_list(root: &Path) -> Result<Value> {
-    let catalog = build_catalog(root)?;
+fn resources_list(catalog: &Catalog) -> Result<Value> {
     let resources: Vec<Value> = catalog.files.values().map(resource_json).collect();
     Ok(json!({ "resources": resources }))
 }
 
-fn resources_read(root: &Path, params: &Value) -> Result<Value> {
+fn resources_read(catalog: &Catalog, params: &Value) -> Result<Value> {
     let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
-    let catalog = build_catalog(root)?;
     let file = catalog.files.get(uri).ok_or_else(|| {
         SkillError::new("E_RESOURCE_NOT_FOUND", format!("unknown resource {uri:?}"))
     })?;
@@ -753,13 +762,12 @@ fn resources_read(root: &Path, params: &Value) -> Result<Value> {
     Ok(json!({ "contents": [content] }))
 }
 
-fn directory_read(root: &Path, params: &Value) -> Result<Value> {
+fn directory_read(catalog: &Catalog, params: &Value) -> Result<Value> {
     let uri = params
         .get("uri")
         .and_then(Value::as_str)
         .unwrap_or("")
         .trim_end_matches('/');
-    let catalog = build_catalog(root)?;
     if !catalog.dirs.contains(uri) {
         return Err(SkillError::new(
             "E_RESOURCE_NOT_FOUND",

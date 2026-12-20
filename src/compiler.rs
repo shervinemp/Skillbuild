@@ -38,6 +38,8 @@ pub struct CompileOptions {
     pub max_depth: usize,
     /// Override for the git remote base URL (tests use a local file:// remote).
     pub git_base: Option<String>,
+    /// Override for the `.well-known` origin base (tests use a local file:// tree).
+    pub wellknown_base: Option<String>,
 }
 
 impl CompileOptions {
@@ -51,6 +53,7 @@ impl CompileOptions {
             strict_trust: false,
             max_depth: 3,
             git_base: None,
+            wellknown_base: None,
         }
     }
 }
@@ -529,6 +532,9 @@ pub fn resolve_import(
             commit: Some(commit),
             version,
         });
+    }
+    if reference.starts_with("wellknown:") {
+        return crate::wellknown::resolve(reference, options);
     }
     Err(SkillError::new(
         "E_REF_UNSUPPORTED",
