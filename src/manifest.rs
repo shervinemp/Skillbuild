@@ -18,7 +18,6 @@ pub struct Import {
 }
 
 #[derive(Clone, Debug)]
-#[allow(dead_code)] // loaded for upcoming lint/trust checks
 pub struct Skill {
     pub dir: PathBuf,
     pub name: String,

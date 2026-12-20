@@ -1,5 +1,9 @@
 # Audit: "Designing Skills v2" (draft 2.0-rc1)
 
+> **Status: historical.** This audit reviewed the 2.0-rc1 draft. The shipped design is
+> format 1.0 - see `SPEC.md` for the normative text and `docs/GUIDE.md` for usage.
+> Later fixes are in the git history; this file is kept as the original review record.
+
 Source: `Designing Skills v2.pdf` (15-page design conversation + draft spec).
 Scope: design review of the proposed Skillbuild format, `ctx` contract, import/lockfile
 model, Meta-MCP runtime, and the 2.0-rc1 draft specification.
